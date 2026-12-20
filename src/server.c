@@ -1049,19 +1049,11 @@ static void session_new_world(Server *s, Player *pl, const char *cp, const char 
     session_join(s, pl);
 }
 
-static int session_others_in_world(const Server *s, const Player *pl) {
-    int i, n = 0;
-    for (i = 0; i < MAX_CLIENTS; i++) {
-        const Player *p = &s->players[i];
-        if (p->used && p != pl && p->room_idx == pl->room_idx && p->in_world && !p->is_sim) n++;
-    }
-    return n;
-}
-
 static void session_enter(Server *s, Player *pl, const char *data, int len) {
     Room *room = &s->rooms[pl->room_idx];
     char cp[MAX_WORLD_NAME], persist[MAX_WORLD_NAME];
-    int off = OL_HEADER_SIZE + 3, others;
+    int off = OL_HEADER_SIZE + 3;
+    int same_persist, same_checkpoint, current_epoch, alone;
     uint16_t epoch;
     unsigned char flags;
 
@@ -1083,19 +1075,33 @@ static void session_enter(Server *s, Player *pl, const char *data, int len) {
         return;
     }
 
-    others = session_others_in_world(s, pl);
+    same_persist = world_name_eq(persist, room->world_persist);
+    same_checkpoint = world_name_eq(cp, room->world_cp);
+    current_epoch = epoch == room->epoch;
+    // A player loading a map still belongs to the room. Do not let a newcomer
+    // replace its world just because the other player has not finished loading.
+    alone = server_room_player_count(s, pl->room_idx) == 1;
+
     if (!room->world_persist[0]
-        || (others == 0 && !world_name_eq(persist, room->world_persist))
-        || ((flags & SESS_ENTER_RESET) && (epoch != 0 || others == 0))) {
+        || (alone && !same_persist)
+        || ((flags & SESS_ENTER_RESET) && (current_epoch || alone))) {
         session_new_world(s, pl, cp, persist);
-    } else if (world_name_eq(persist, room->world_persist) || epoch == room->epoch) {
+    } else if (!(flags & SESS_ENTER_RESET) && same_persist
+               && (same_checkpoint || (current_epoch && pl->in_world))) {
+        // A newcomer or a player following a travel must reach the checkpoint
+        // of the room before receiving its world baseline. An existing player
+        // in the current world may respawn at an older checkpoint in that map.
         session_join(s, pl);
-    } else if (epoch == 0) {
-        // A fresh connection joins the running world instead of replacing it.
+    } else {
+        // Reissue the travel for a mismatched map/checkpoint or stale reset.
+        // Matching the epoch alone does not prove that a client loaded the map.
         pl->in_world = 0;
+        player_clear_world_snaps(pl);
+        server_log(s, "Room '%s' resync ID=%d: %s cp=%s -> %s cp=%s (epoch=%d)",
+                   room->code, pl->id, persist, cp, room->world_persist,
+                   room->world_cp, (int)room->epoch);
         send_world_msg(pl, SESS_TRAVEL, room);
     }
-    // Otherwise the client is behind: its SESS_TRAVEL is already on the way.
 }
 
 static void session_checkpoint(Server *s, Player *pl, const char *data, int len) {

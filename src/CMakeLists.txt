@@ -31,6 +31,18 @@ if(WIN32)
     target_link_libraries(OpenOL_Relay PRIVATE ws2_32)
 endif()
 
+option(BUILD_TESTING "Build relay regression tests" OFF)
+if(BUILD_TESTING)
+    enable_testing()
+    add_executable(session_rejoin_test
+        tests/session_rejoin_test.c
+        db.c ol_transport.c ol_crypto.c third_party/monocypher/monocypher.c)
+    if(WIN32)
+        target_link_libraries(session_rejoin_test PRIVATE ws2_32)
+    endif()
+    add_test(NAME session_rejoin COMMAND session_rejoin_test)
+endif()
+
 # ---------------------------------------------------------------------------
 # GUI target (optional, requires ImGui + OpenGL/D3D)
 # ---------------------------------------------------------------------------

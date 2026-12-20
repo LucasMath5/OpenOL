@@ -1,0 +1,186 @@
+/* Exercise the real session-entry handler without opening a UDP socket. */
+#define OPENOL_EMBEDDED
+#include "../server.c"
+
+#define CHECK(condition) do { \
+    if (!(condition)) { \
+        fprintf(stderr, "FAIL line %d: %s\n", __LINE__, #condition); \
+        exit(EXIT_FAILURE); \
+    } \
+} while (0)
+
+static Server *fixture(void) {
+    Server *s = calloc(1, sizeof(*s));
+    CHECK(s != NULL);
+    s->n_rooms = 1;
+    s->rooms[0].active = 1;
+    strcpy(s->rooms[0].code, "TEST");
+    strcpy(s->rooms[0].world_cp, "Male_Chase");
+    strcpy(s->rooms[0].world_persist, "male_persistent");
+    s->rooms[0].epoch = 7;
+
+    s->players[0].used = 1;
+    s->players[0].id = 1000;
+    s->players[0].in_world = 1;
+    s->rooms[0].sim_owner = s->players[0].id;
+    s->players[1].used = 1;
+    s->players[1].id = 1001;
+    return s;
+}
+
+static void destroy_fixture(Server *s) {
+    for (int i = 0; i < MAX_CLIENTS; i++)
+        ol_conn_free(&s->players[i].conn);
+    free(s);
+}
+
+static void enter(Server *s, Player *p, uint16_t epoch, uint8_t flags,
+                  const char *cp, const char *persist) {
+    unsigned char data[OL_HEADER_SIZE + 5 + 2 * MAX_WORLD_NAME] = {0};
+    int n = OL_HEADER_SIZE;
+    size_t cp_len = strlen(cp), persist_len = strlen(persist);
+    CHECK(cp_len < MAX_WORLD_NAME && persist_len < MAX_WORLD_NAME);
+    data[0] = CH_SESS;
+    data[1] = SESS_ENTER;
+    data[n++] = (unsigned char)epoch;
+    data[n++] = (unsigned char)(epoch >> 8);
+    data[n++] = flags;
+    data[n++] = (unsigned char)cp_len;
+    memcpy(data + n, cp, cp_len);
+    n += (int)cp_len;
+    data[n++] = (unsigned char)persist_len;
+    memcpy(data + n, persist, persist_len);
+    n += (int)persist_len;
+    session_enter(s, p, (const char *)data, n);
+}
+
+static const OlOutMsg *find_packet(const Player *p, unsigned char type) {
+    const OlConn *c = &p->conn;
+    for (int i = 0; i < c->out_count; i++) {
+        const OlOutMsg *msg = &c->q[(c->out_head + i) % OL_QUEUE_SIZE];
+        if (msg->data && msg->len >= OL_HEADER_SIZE &&
+            msg->data[0] == CH_SESS && msg->data[1] == type)
+            return msg;
+    }
+    return NULL;
+}
+
+static void expect_world_packet(const Player *p, unsigned char type, const Room *room) {
+    const OlOutMsg *msg = find_packet(p, type);
+    char cp[MAX_WORLD_NAME], persist[MAX_WORLD_NAME];
+    int off = OL_HEADER_SIZE + 2;
+    CHECK(msg != NULL && msg->len >= off);
+    CHECK((uint16_t)(msg->data[OL_HEADER_SIZE] |
+          (msg->data[OL_HEADER_SIZE + 1] << 8)) == room->epoch);
+    off = read_world_str((const char *)msg->data, msg->len, off, cp);
+    CHECK(off >= 0);
+    off = read_world_str((const char *)msg->data, msg->len, off, persist);
+    CHECK(off == msg->len);
+    CHECK(strcmp(cp, room->world_cp) == 0);
+    CHECK(strcmp(persist, room->world_persist) == 0);
+}
+
+static void expect_redirect(Server *s) {
+    Player *guest = &s->players[1];
+    CHECK(s->rooms[0].epoch == 7);
+    CHECK(strcmp(s->rooms[0].world_cp, "Male_Chase") == 0);
+    CHECK(strcmp(s->rooms[0].world_persist, "male_persistent") == 0);
+    CHECK(!guest->in_world);
+    CHECK(find_packet(guest, SESS_WORLD) == NULL);
+    expect_world_packet(guest, SESS_TRAVEL, &s->rooms[0]);
+}
+
+static void rejoin_at_different_checkpoint(void) {
+    Server *s = fixture();
+    enter(s, &s->players[1], 0, 0, "Male_Start", "male_persistent");
+    expect_redirect(s);
+    ol_conn_reset(&s->players[1].conn, 1);
+    enter(s, &s->players[1], 7, 0, "Male_Chase", "male_persistent");
+    CHECK(s->players[1].in_world);
+    CHECK(find_packet(&s->players[1], SESS_TRAVEL) == NULL);
+    expect_world_packet(&s->players[1], SESS_WORLD, &s->rooms[0]);
+    destroy_fixture(s);
+}
+
+static void rejoin_at_correct_checkpoint(void) {
+    Server *s = fixture();
+    enter(s, &s->players[1], 0, 0, "male_chase", "Male_Persistent");
+    CHECK(s->players[1].in_world);
+    CHECK(find_packet(&s->players[1], SESS_TRAVEL) == NULL);
+    expect_world_packet(&s->players[1], SESS_WORLD, &s->rooms[0]);
+    destroy_fixture(s);
+}
+
+static void rejoin_while_host_is_loading(void) {
+    Server *s = fixture();
+    s->players[0].in_world = 0;
+    enter(s, &s->players[1], 0, 0, "", "DLC_Intro_Persistent");
+    expect_redirect(s);
+    destroy_fixture(s);
+}
+
+static void matching_epoch_wrong_map(void) {
+    Server *s = fixture();
+    enter(s, &s->players[1], 7, 0, "Sewer_start", "sewer_persistent");
+    expect_redirect(s);
+    destroy_fixture(s);
+}
+
+static void matching_epoch_wrong_checkpoint_while_loading(void) {
+    Server *s = fixture();
+    enter(s, &s->players[1], 7, 0, "Male_Start", "male_persistent");
+    expect_redirect(s);
+    destroy_fixture(s);
+}
+
+static void stale_reset_cannot_replace_room(void) {
+    Server *s = fixture();
+    enter(s, &s->players[1], 6, SESS_ENTER_RESET, "Sewer_start", "sewer_persistent");
+    expect_redirect(s);
+    destroy_fixture(s);
+}
+
+static void existing_player_can_respawn(void) {
+    Server *s = fixture();
+    s->players[1].in_world = 1;
+    enter(s, &s->players[1], 7, 0, "Male_Start", "male_persistent");
+    CHECK(s->players[1].in_world);
+    CHECK(find_packet(&s->players[1], SESS_TRAVEL) == NULL);
+    expect_world_packet(&s->players[1], SESS_WORLD, &s->rooms[0]);
+    destroy_fixture(s);
+}
+
+static void current_world_reset_sends_peers_to_checkpoint(void) {
+    Server *s = fixture();
+    s->players[1].in_world = 1;
+    enter(s, &s->players[0], 7, SESS_ENTER_RESET, "Male_Start", "male_persistent");
+    CHECK(s->rooms[0].epoch == 8);
+    CHECK(strcmp(s->rooms[0].world_cp, "Male_Start") == 0);
+    CHECK(s->players[0].in_world && !s->players[1].in_world);
+    expect_world_packet(&s->players[1], SESS_TRAVEL, &s->rooms[0]);
+    destroy_fixture(s);
+}
+
+static void solo_player_can_start_a_new_world(void) {
+    Server *s = fixture();
+    s->players[1].used = 0;
+    enter(s, &s->players[0], 0, SESS_ENTER_RESET, "Sewer_start", "sewer_persistent");
+    CHECK(s->rooms[0].epoch == 8);
+    CHECK(strcmp(s->rooms[0].world_persist, "sewer_persistent") == 0);
+    CHECK(s->players[0].in_world);
+    destroy_fixture(s);
+}
+
+int main(void) {
+    rejoin_at_different_checkpoint();
+    rejoin_at_correct_checkpoint();
+    rejoin_while_host_is_loading();
+    matching_epoch_wrong_map();
+    matching_epoch_wrong_checkpoint_while_loading();
+    stale_reset_cannot_replace_room();
+    existing_player_can_respawn();
+    current_world_reset_sends_peers_to_checkpoint();
+    solo_player_can_start_a_new_world();
+    puts("PASS: 9 session-rejoin regression scenarios");
+    return EXIT_SUCCESS;
+}
