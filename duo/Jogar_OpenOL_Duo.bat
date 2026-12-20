@@ -285,7 +285,13 @@ function Get-VerifiedFile([string]$Url, [string]$Path, [string]$Sha256) {
     $pending = "$Path.$([guid]::NewGuid().ToString('N')).download"
     try {
         Write-Host "Baixando $(Split-Path -Leaf $Path)..."
-        Invoke-WebRequest -Uri $Url -OutFile $pending -UseBasicParsing -TimeoutSec 240
+        $curl = Get-Command curl.exe -ErrorAction SilentlyContinue
+        if ($curl) {
+            & $curl.Source --fail --location --silent --show-error --connect-timeout 15 --max-time 240 --retry 2 $Url --output $pending
+            if ($LASTEXITCODE -ne 0) { throw "Download falhou: $Url" }
+        } else {
+            Invoke-WebRequest -Uri $Url -OutFile $pending -UseBasicParsing -TimeoutSec 240
+        }
         if (-not (Test-FileHash $pending $Sha256)) { throw 'O SHA-256 do download nao corresponde ao pacote publicado.' }
         Move-Item -LiteralPath $pending -Destination $Path -Force
     } finally {
@@ -301,7 +307,14 @@ function Get-DuoRelease {
         relaySha256 = $relaySha256
     }
     try {
-        $remote = Invoke-RestMethod -Uri "$duoUrl/release.json" -TimeoutSec 15
+        $curl = Get-Command curl.exe -ErrorAction SilentlyContinue
+        if ($curl) {
+            $json = & $curl.Source --fail --location --silent --show-error --connect-timeout 8 --max-time 15 "$duoUrl/release.json"
+            if ($LASTEXITCODE -ne 0) { throw 'Consulta de atualizacao falhou.' }
+            $remote = ($json -join "`n") | ConvertFrom-Json
+        } else {
+            $remote = Invoke-RestMethod -Uri "$duoUrl/release.json" -TimeoutSec 15
+        }
     } catch {
         Write-Host "Consulta de atualizacao indisponivel. Usando Duo $duoVersion." -ForegroundColor Yellow
         return $manifest
