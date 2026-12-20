@@ -70,6 +70,32 @@ static void SendSessionEnter(BYTE Flags, const FString& Checkpoint)
     GMpConn.LastReportedCheckpoint = Checkpoint;
 }
 
+// Piggyback world status on the periodic connection heartbeat. The relay can
+// distinguish a silent map desync from normal movement within one map.
+void MpSession_ReportStatus()
+{
+    if (!GMultiplayerController || !GMultiplayerHero || GIsSimNode ||
+        !GMpConn.bIsConnected || !GMpConn.bIsHandshaked || GMpConn.bInBaseline ||
+        GMpConn.bTravelPending || GMultiplayerController->bTravellingToCheckpoint ||
+        GMultiplayerController->bTravelCheckPersistent || GMultiplayerController->bBlockedOnLoading)
+        return;
+
+    AOLGame* Game = GWorld ? Cast<AOLGame>(GWorld->GetGameInfo()) : NULL;
+    if (!Game || Game->PendingCheckpointName != NAME_None)
+        return;
+
+    const FString Checkpoint = CurrentCheckpointName();
+    BYTE B[4 + 2 * 128];
+    INT N = 0;
+    B[N++] = CH_SESS;
+    B[N++] = SESS_STATUS;
+    B[N++] = (BYTE)(GMpConn.WorldEpoch & 0xFF);
+    B[N++] = (BYTE)(GMpConn.WorldEpoch >> 8);
+    PutWorldStr(B, N, Checkpoint);
+    PutWorldStr(B, N, PersistentLevelOf(Checkpoint));
+    GMpConn.SendBinary(B, N);
+}
+
 // Called from AOLPlayerController::StartNewGameAtCheckpoint.
 void MpSession_OnStartAtCheckpoint(const FString& Checkpoint)
 {

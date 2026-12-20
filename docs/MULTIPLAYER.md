@@ -13,6 +13,10 @@ OpenOL supports two server modes:
 
 All traffic is encrypted. Everyone needs the same version of the game and the relay: older versions cannot connect.
 
+### Automatic world resynchronization (Duo preview)
+
+The Duo relay retries a world transition when a player connects but does not acknowledge the destination checkpoint. Retries use increasing delays and stop after four requests to avoid a loading loop. The updated client also reports its current world periodically, allowing the relay to detect silent map desynchronization without disturbing normal progress within the same map. The retry mechanism works with the original 2.2.0 client; silent desynchronization detection requires building the updated client.
+
 ## Getting the relay source
 
 The relay is the [OpenOL-Relay](https://github.com/ShyKiss/OpenOL-Relay) repository, included in OpenOL as a git submodule at `Development/Src/Multiplayer/server`. `OLGame.exe` needs it too: the embedded relay (`openol_relay.lib`, step 11 in `build_wine.sh`) is compiled from the same code.

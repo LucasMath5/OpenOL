@@ -616,6 +616,8 @@ void FMpConnection::Tick(FLOAT DeltaTime)
             B[4] = (BYTE)(NowMs >> 16);
             B[5] = (BYTE)(NowMs >> 24);
             SendBinary(B, 6);
+            extern void MpSession_ReportStatus();
+            MpSession_ReportStatus();
         }
     }
 
