@@ -777,6 +777,7 @@ static int hello_check_rate(const char *ip) {
 // ---------------------------------------------------------------------------
 
 static void send_world_msg(Player *p, unsigned char type, const Room *room);
+static void session_wait_for_enter(Server *s, Player *pl, double now);
 
 static void handle_hs_hello(Server *s, const char *data, int len, const Addr *addr) {
     uint8_t out[OL_HS_CHALLENGE_BYTES];
@@ -886,9 +887,7 @@ static void handle_hs_auth(Server *s, const char *data, int len, const Addr *add
         if (room->sim_owner != 0)
             send_sim_owner(pl, room->sim_owner);
         // The client reports its world next (SESS_ENTER) and gets the snapshots then.
-        pl->in_world = 0;
-        if (is_sim && room->world_persist[0])
-            send_world_msg(pl, SESS_TRAVEL, room);
+        session_wait_for_enter(s, pl, mono_now());
         return;
     }
 
@@ -939,9 +938,8 @@ static void handle_hs_auth(Server *s, const char *data, int len, const Addr *add
         send_sim_owner(pl, room->sim_owner);
     if (is_sim) {
         server_log(s, "Room '%s' simulator: ID=%d", room->code, pl->id);
-        if (room->world_persist[0])
-            send_world_msg(pl, SESS_TRAVEL, room);
     }
+    session_wait_for_enter(s, pl, mono_now());
 }
 
 // ---------------------------------------------------------------------------
@@ -999,9 +997,83 @@ static void player_clear_world_snaps(Player *p) {
     p->snap_tail = 0;
 }
 
+// A reliable packet is acknowledged by the transport before the client has
+// necessarily loaded the map. Wait for SESS_ENTER, then retry the travel with
+// backoff if the client never reports arrival. Bound retries to avoid loops.
+#define SESSION_TRAVEL_RETRY_SEC 20.0
+#define SESSION_TRAVEL_MAX_ATTEMPTS 4
+#define SESSION_STATUS_MISMATCH_LIMIT 2
+
+static void session_clear_travel(Player *pl) {
+    pl->travel_epoch = 0;
+    pl->travel_attempts = 0;
+    pl->travel_retry_at = 0.0;
+    pl->world_mismatches = 0;
+}
+
+static void session_request_travel(Server *s, Player *pl, double now) {
+    Room *room = &s->rooms[pl->room_idx];
+    if (!room->world_persist[0]) return;
+
+    if (pl->in_world || pl->travel_epoch != room->epoch) {
+        session_clear_travel(pl);
+        player_clear_world_snaps(pl);
+        pl->travel_epoch = room->epoch;
+    }
+    pl->in_world = 0;
+    if (pl->travel_attempts >= SESSION_TRAVEL_MAX_ATTEMPTS) return;
+    if (pl->travel_attempts > 0 && now < pl->travel_retry_at) return;
+    if (ol_conn_reliable_room(&pl->conn) == 0) {
+        pl->travel_retry_at = now + 1.0;
+        return;
+    }
+
+    pl->travel_attempts++;
+    pl->travel_retry_at = now + SESSION_TRAVEL_RETRY_SEC * pl->travel_attempts;
+    server_log(s, "Room '%s' resync ID=%d: %s cp=%s epoch=%d (attempt %d)",
+               room->code, pl->id, room->world_persist, room->world_cp,
+               (int)room->epoch, pl->travel_attempts);
+    send_world_msg(pl, SESS_TRAVEL, room);
+}
+
+static void session_wait_for_enter(Server *s, Player *pl, double now) {
+    Room *room = &s->rooms[pl->room_idx];
+    session_clear_travel(pl);
+    player_clear_world_snaps(pl);
+    pl->in_world = 0;
+    if (!room->world_persist[0]) return;
+    if (pl->is_sim) {
+        session_request_travel(s, pl, now);
+    } else if (server_room_player_count(s, pl->room_idx) > 1) {
+        // Let the normal entry handshake finish first. A missing entry report
+        // must not leave a connected guest stuck in the intro map indefinitely.
+        pl->travel_epoch = room->epoch;
+        pl->travel_retry_at = now + SESSION_TRAVEL_RETRY_SEC;
+    }
+}
+
+static void session_retry_travel(Server *s, double now) {
+    for (int i = 0; i < MAX_CLIENTS; i++) {
+        Player *pl = &s->players[i];
+        if (!pl->used || pl->in_world || pl->travel_retry_at <= 0.0 || now < pl->travel_retry_at)
+            continue;
+        Room *room = &s->rooms[pl->room_idx];
+        if (!room->world_persist[0]) {
+            session_clear_travel(pl);
+        } else if (pl->travel_epoch == room->epoch && pl->travel_attempts >= SESSION_TRAVEL_MAX_ATTEMPTS) {
+            server_log(s, "Room '%s' resync ID=%d: no world acknowledgement after %d attempts",
+                       room->code, pl->id, pl->travel_attempts);
+            pl->travel_retry_at = 0.0;
+        } else {
+            session_request_travel(s, pl, now);
+        }
+    }
+}
+
 static void session_join(Server *s, Player *pl) {
     Room *room = &s->rooms[pl->room_idx];
     unsigned char end[OL_HEADER_SIZE + 2];
+    session_clear_travel(pl);
     pl->in_world = 1;
     pl->hero_known = 0;  // a new spawn point is not movement
     if (room->sim_owner == 0)
@@ -1042,8 +1114,7 @@ static void session_new_world(Server *s, Player *pl, const char *cp, const char 
         if (!p->used || p->room_idx != pl->room_idx) continue;
         player_clear_world_snaps(p);
         if (p != pl) {
-            p->in_world = 0;
-            send_world_msg(p, SESS_TRAVEL, room);
+            session_request_travel(s, p, mono_now());
         }
     }
     session_join(s, pl);
@@ -1071,7 +1142,7 @@ static void session_enter(Server *s, Player *pl, const char *data, int len) {
         if (epoch == room->epoch && world_name_eq(persist, room->world_persist))
             session_join(s, pl);
         else
-            send_world_msg(pl, SESS_TRAVEL, room);
+            session_request_travel(s, pl, mono_now());
         return;
     }
 
@@ -1095,13 +1166,38 @@ static void session_enter(Server *s, Player *pl, const char *data, int len) {
     } else {
         // Reissue the travel for a mismatched map/checkpoint or stale reset.
         // Matching the epoch alone does not prove that a client loaded the map.
-        pl->in_world = 0;
-        player_clear_world_snaps(pl);
-        server_log(s, "Room '%s' resync ID=%d: %s cp=%s -> %s cp=%s (epoch=%d)",
-                   room->code, pl->id, persist, cp, room->world_persist,
-                   room->world_cp, (int)room->epoch);
-        send_world_msg(pl, SESS_TRAVEL, room);
+        session_request_travel(s, pl, mono_now());
     }
+}
+
+// Optional status reports from updated clients detect silent world divergence
+// even when the network connection itself is healthy. Older clients still
+// benefit from the travel watchdog and can keep using the original protocol.
+static void session_status(Server *s, Player *pl, const char *data, int len) {
+    Room *room = &s->rooms[pl->room_idx];
+    char cp[MAX_WORLD_NAME], persist[MAX_WORLD_NAME];
+    int off = OL_HEADER_SIZE + 2;
+    uint16_t epoch;
+    if (pl->is_sim || !room->world_persist[0] || len < off) return;
+    epoch = (uint16_t)((unsigned char)data[OL_HEADER_SIZE] | ((unsigned char)data[OL_HEADER_SIZE + 1] << 8));
+    off = read_world_str(data, len, off, cp);
+    if (off < 0) return;
+    off = read_world_str(data, len, off, persist);
+    if (off != len || !persist[0]) return;
+
+    if (epoch == room->epoch && world_name_eq(persist, room->world_persist)) {
+        pl->world_mismatches = 0;
+        if (pl->in_world) return; // different progress within one map is normal
+        if (world_name_eq(cp, room->world_cp)) {
+            session_join(s, pl);
+            return;
+        }
+    } else if (pl->in_world && ++pl->world_mismatches < SESSION_STATUS_MISMATCH_LIMIT) {
+        // A single stale report can race a legitimate world transition.
+        return;
+    }
+
+    session_request_travel(s, pl, mono_now());
 }
 
 static void session_checkpoint(Server *s, Player *pl, const char *data, int len) {
@@ -1140,6 +1236,7 @@ static void notify_player_left(Server *s, const Player *pl) {
 static void session_leave(Server *s, Player *pl) {
     if (!pl->in_world) return;
     pl->in_world = 0;
+    session_clear_travel(pl);
     if (s->rooms[pl->room_idx].sim_owner == pl->id)
         sim_set_owner(s, pl->room_idx, sim_next_owner(s, pl->room_idx, pl->id));
     door_release_authority(s, pl->room_idx, pl->id);
@@ -1155,6 +1252,7 @@ static void handle_session(Server *s, Player *pl, unsigned char ptype, const cha
         case SESS_ENTER:      session_enter(s, pl, data, len); break;
         case SESS_CHECKPOINT: session_checkpoint(s, pl, data, len); break;
         case SESS_LEAVE:      session_leave(s, pl); break;
+        case SESS_STATUS:     session_status(s, pl, data, len); break;
         default: break;
     }
 }
@@ -2124,6 +2222,7 @@ void server_poll(Server *s) {
 
     run_heartbeat(s);
     run_timeout(s);
+    session_retry_travel(s, mono_now());
     log_stats(s);
     server_drain_snaps(s);
     flush_players(s);

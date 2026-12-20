@@ -65,6 +65,37 @@ static const OlOutMsg *find_packet(const Player *p, unsigned char type) {
     return NULL;
 }
 
+static int count_packets(const Player *p, unsigned char type) {
+    int count = 0;
+    const OlConn *c = &p->conn;
+    for (int i = 0; i < c->out_count; i++) {
+        const OlOutMsg *msg = &c->q[(c->out_head + i) % OL_QUEUE_SIZE];
+        if (msg->data && msg->len >= OL_HEADER_SIZE &&
+            msg->data[0] == CH_SESS && msg->data[1] == type)
+            count++;
+    }
+    return count;
+}
+
+static void report_status(Server *s, Player *p, uint16_t epoch,
+                          const char *cp, const char *persist) {
+    unsigned char data[OL_HEADER_SIZE + 4 + 2 * MAX_WORLD_NAME] = {0};
+    int n = OL_HEADER_SIZE;
+    size_t cp_len = strlen(cp), persist_len = strlen(persist);
+    CHECK(cp_len < MAX_WORLD_NAME && persist_len < MAX_WORLD_NAME);
+    data[0] = CH_SESS;
+    data[1] = SESS_STATUS;
+    data[n++] = (unsigned char)epoch;
+    data[n++] = (unsigned char)(epoch >> 8);
+    data[n++] = (unsigned char)cp_len;
+    memcpy(data + n, cp, cp_len);
+    n += (int)cp_len;
+    data[n++] = (unsigned char)persist_len;
+    memcpy(data + n, persist, persist_len);
+    n += (int)persist_len;
+    handle_session(s, p, SESS_STATUS, (const char *)data, n);
+}
+
 static void expect_world_packet(const Player *p, unsigned char type, const Room *room) {
     const OlOutMsg *msg = find_packet(p, type);
     char cp[MAX_WORLD_NAME], persist[MAX_WORLD_NAME];
@@ -171,6 +202,93 @@ static void solo_player_can_start_a_new_world(void) {
     destroy_fixture(s);
 }
 
+static void travel_retries_until_world_acknowledgement(void) {
+    Server *s = fixture();
+    Player *guest = &s->players[1];
+    enter(s, guest, 0, 0, "Male_Start", "male_persistent");
+    expect_redirect(s);
+    CHECK(guest->travel_attempts == 1);
+    CHECK(guest->travel_retry_at > 0.0);
+
+    enter(s, guest, 0, 0, "Male_Start", "male_persistent");
+    CHECK(count_packets(guest, SESS_TRAVEL) == 1);
+    session_retry_travel(s, guest->travel_retry_at - 0.01);
+    CHECK(count_packets(guest, SESS_TRAVEL) == 1);
+    session_retry_travel(s, guest->travel_retry_at);
+    CHECK(count_packets(guest, SESS_TRAVEL) == 2);
+    CHECK(guest->travel_attempts == 2);
+
+    enter(s, guest, 7, 0, "Male_Chase", "male_persistent");
+    CHECK(guest->in_world && guest->travel_retry_at == 0.0);
+    session_retry_travel(s, mono_now() + 1000.0);
+    CHECK(count_packets(guest, SESS_TRAVEL) == 2);
+    destroy_fixture(s);
+}
+
+static void missing_entry_report_gets_a_travel_request(void) {
+    Server *s = fixture();
+    Player *guest = &s->players[1];
+    session_wait_for_enter(s, guest, 100.0);
+    CHECK(count_packets(guest, SESS_TRAVEL) == 0);
+    CHECK(guest->travel_retry_at == 100.0 + SESSION_TRAVEL_RETRY_SEC);
+    session_retry_travel(s, guest->travel_retry_at);
+    expect_redirect(s);
+    destroy_fixture(s);
+}
+
+static void stalled_client_does_not_reload_forever(void) {
+    Server *s = fixture();
+    Player *guest = &s->players[1];
+    session_request_travel(s, guest, 100.0);
+    for (int i = 1; i < SESSION_TRAVEL_MAX_ATTEMPTS; i++)
+        session_retry_travel(s, guest->travel_retry_at);
+    CHECK(count_packets(guest, SESS_TRAVEL) == SESSION_TRAVEL_MAX_ATTEMPTS);
+    session_retry_travel(s, guest->travel_retry_at);
+    CHECK(guest->travel_retry_at == 0.0);
+    session_request_travel(s, guest, 10000.0);
+    CHECK(count_packets(guest, SESS_TRAVEL) == SESSION_TRAVEL_MAX_ATTEMPTS);
+    // A genuine world transition starts a new retry budget.
+    enter(s, &s->players[0], 7, SESS_ENTER_RESET, "Male_Start", "male_persistent");
+    CHECK(guest->travel_epoch == 8 && guest->travel_attempts == 1);
+    CHECK(count_packets(guest, SESS_TRAVEL) == SESSION_TRAVEL_MAX_ATTEMPTS + 1);
+    destroy_fixture(s);
+}
+
+static void normal_progress_does_not_force_a_reload(void) {
+    Server *s = fixture();
+    Player *guest = &s->players[1];
+    guest->in_world = 1;
+    report_status(s, guest, 7, "Male_Start", "male_persistent");
+    report_status(s, guest, 7, "Male_Start", "male_persistent");
+    CHECK(guest->in_world && count_packets(guest, SESS_TRAVEL) == 0);
+    destroy_fixture(s);
+}
+
+static void silent_desync_gets_redirected(void) {
+    Server *s = fixture();
+    Player *guest = &s->players[1];
+    guest->in_world = 1;
+    report_status(s, guest, 7, "Sewer_start", "sewer_persistent");
+    CHECK(guest->in_world && count_packets(guest, SESS_TRAVEL) == 0);
+    report_status(s, guest, 7, "Male_Start", "male_persistent");
+    CHECK(guest->world_mismatches == 0);
+    report_status(s, guest, 7, "Sewer_start", "sewer_persistent");
+    CHECK(guest->in_world);
+    report_status(s, guest, 7, "Sewer_start", "sewer_persistent");
+    expect_redirect(s);
+    destroy_fixture(s);
+}
+
+static void matching_status_can_complete_a_stalled_join(void) {
+    Server *s = fixture();
+    Player *guest = &s->players[1];
+    session_request_travel(s, guest, 100.0);
+    report_status(s, guest, 7, "Male_Chase", "male_persistent");
+    CHECK(guest->in_world && guest->travel_retry_at == 0.0);
+    expect_world_packet(guest, SESS_WORLD, &s->rooms[0]);
+    destroy_fixture(s);
+}
+
 int main(void) {
     rejoin_at_different_checkpoint();
     rejoin_at_correct_checkpoint();
@@ -181,6 +299,13 @@ int main(void) {
     existing_player_can_respawn();
     current_world_reset_sends_peers_to_checkpoint();
     solo_player_can_start_a_new_world();
-    puts("PASS: 9 session-rejoin regression scenarios");
+    travel_retries_until_world_acknowledgement();
+    missing_entry_report_gets_a_travel_request();
+    stalled_client_does_not_reload_forever();
+    normal_progress_does_not_force_a_reload();
+    silent_desync_gets_redirected();
+    matching_status_can_complete_a_stalled_join();
+    CHECK(ol_lane_for(CH_SESS, SESS_STATUS) == OL_LANE_STATE);
+    puts("PASS: 15 session-rejoin and automatic-resync regression scenarios");
     return EXIT_SUCCESS;
 }

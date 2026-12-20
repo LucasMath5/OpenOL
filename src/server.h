@@ -322,6 +322,10 @@ typedef struct {
     int      pending_disconnect;  // set while a datagram is being processed
     int      in_world;            // receives and sends world traffic
     int      is_sim;              // headless simulator: runs enemy AI, players never see it
+    uint16_t travel_epoch;        // room epoch we are waiting for the player to enter
+    int      travel_attempts;     // application-level travel requests already sent
+    double   travel_retry_at;     // monotonic deadline, 0 when no retry is scheduled
+    int      world_mismatches;    // consecutive status reports from the wrong world
     uint8_t  hs_client_pub[32];   // key of the handshake behind this session
     uint8_t  hs_session_pub[32];  // repeated if the client did not hear the answer
     // Hero checks: last accepted state.
