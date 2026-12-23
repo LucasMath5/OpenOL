@@ -15,13 +15,14 @@ static Server *fixture(void) {
     s->n_rooms = 1;
     s->rooms[0].active = 1;
     strcpy(s->rooms[0].code, "TEST");
-    strcpy(s->rooms[0].world_cp, "Male_Chase");
+    CHECK(record_shared_checkpoint(&s->rooms[0], "Male_Chase"));
     strcpy(s->rooms[0].world_persist, "male_persistent");
     s->rooms[0].epoch = 7;
 
     s->players[0].used = 1;
     s->players[0].id = 1000;
     s->players[0].in_world = 1;
+    s->players[0].checkpoint_index = s->rooms[0].checkpoint_count;
     s->rooms[0].sim_owner = s->players[0].id;
     s->players[1].used = 1;
     s->players[1].id = 1001;
@@ -75,6 +76,22 @@ static int count_packets(const Player *p, unsigned char type) {
             count++;
     }
     return count;
+}
+
+static void reach_checkpoint(Server *s, Player *p, const char *cp, const char *persist) {
+    unsigned char data[OL_HEADER_SIZE + 2 + 2 * MAX_WORLD_NAME] = {0};
+    int n = OL_HEADER_SIZE;
+    size_t cp_len = strlen(cp), persist_len = strlen(persist);
+    CHECK(cp_len < MAX_WORLD_NAME && persist_len < MAX_WORLD_NAME);
+    data[0] = CH_SESS;
+    data[1] = SESS_CHECKPOINT;
+    data[n++] = (unsigned char)cp_len;
+    memcpy(data + n, cp, cp_len);
+    n += (int)cp_len;
+    data[n++] = (unsigned char)persist_len;
+    memcpy(data + n, persist, persist_len);
+    n += (int)persist_len;
+    handle_session(s, p, SESS_CHECKPOINT, (const char *)data, n);
 }
 
 static void report_status(Server *s, Player *p, uint16_t epoch,
@@ -171,12 +188,15 @@ static void stale_reset_cannot_replace_room(void) {
     destroy_fixture(s);
 }
 
-static void existing_player_can_respawn(void) {
+static void existing_player_respawns_at_shared_checkpoint(void) {
     Server *s = fixture();
     s->players[1].in_world = 1;
+    s->players[1].checkpoint_index = s->rooms[0].checkpoint_count;
     enter(s, &s->players[1], 7, 0, "Male_Start", "male_persistent");
+    expect_redirect(s);
+    CHECK(s->players[0].in_world && count_packets(&s->players[0], SESS_TRAVEL) == 0);
+    enter(s, &s->players[1], 7, 0, "Male_Chase", "male_persistent");
     CHECK(s->players[1].in_world);
-    CHECK(find_packet(&s->players[1], SESS_TRAVEL) == NULL);
     expect_world_packet(&s->players[1], SESS_WORLD, &s->rooms[0]);
     destroy_fixture(s);
 }
@@ -289,6 +309,147 @@ static void matching_status_can_complete_a_stalled_join(void) {
     destroy_fixture(s);
 }
 
+static void either_partner_can_advance_the_shared_checkpoint(void) {
+    Server *s = fixture();
+    Room *room = &s->rooms[0];
+    Player *host = &s->players[0], *guest = &s->players[1];
+    enter(s, guest, 7, 0, "Male_Chase", "male_persistent");
+    reach_checkpoint(s, guest, "Male_TortureDone", "male_persistent");
+    CHECK(strcmp(room->world_cp, "Male_TortureDone") == 0 && room->checkpoint_count == 2);
+    CHECK(guest->checkpoint_index == 2 && host->checkpoint_index == 1);
+    CHECK(host->in_world && guest->in_world && room->epoch == 7);
+    CHECK(count_packets(host, SESS_TRAVEL) == 0 && count_packets(guest, SESS_TRAVEL) == 0);
+
+    // A lagging partner can report a previously unseen, earlier checkpoint
+    // or repeat an older known one, without overwriting the recovery point.
+    reach_checkpoint(s, host, "Male_Torture", "male_persistent");
+    reach_checkpoint(s, host, "Male_Chase", "male_persistent");
+    CHECK(strcmp(room->world_cp, "Male_TortureDone") == 0 && room->checkpoint_count == 2);
+    reach_checkpoint(s, host, "male_torturedone", "Male_Persistent");
+    CHECK(host->checkpoint_index == 2 && room->checkpoint_count == 2);
+    reach_checkpoint(s, host, "Male_Exit", "male_persistent");
+    CHECK(strcmp(room->world_cp, "Male_Exit") == 0 && room->checkpoint_count == 3);
+    reach_checkpoint(s, guest, "Male_TortureDone", "male_persistent");
+    CHECK(strcmp(room->world_cp, "Male_Exit") == 0 && guest->checkpoint_index == 2);
+    destroy_fixture(s);
+}
+
+static void a_lagging_reset_cannot_rewind_the_other_player(void) {
+    Server *s = fixture();
+    Player *host = &s->players[0], *guest = &s->players[1];
+    enter(s, guest, 7, 0, "Male_Chase", "male_persistent");
+    reach_checkpoint(s, host, "Male_TortureDone", "male_persistent");
+    enter(s, guest, 7, SESS_ENTER_RESET, "Male_Chase", "male_persistent");
+    CHECK(s->rooms[0].epoch == 7 && host->in_world && !guest->in_world);
+    CHECK(count_packets(host, SESS_TRAVEL) == 0);
+    expect_world_packet(guest, SESS_TRAVEL, &s->rooms[0]);
+    destroy_fixture(s);
+}
+
+static void previously_reached_checkpoint_cannot_rewind_room(void) {
+    Server *s = fixture();
+    Player *host = &s->players[0], *guest = &s->players[1];
+    enter(s, guest, 7, 0, "Male_Chase", "male_persistent");
+    reach_checkpoint(s, host, "Male_TortureDone", "male_persistent");
+    reach_checkpoint(s, guest, "Male_TortureDone", "male_persistent");
+    enter(s, host, 7, SESS_ENTER_RESET, "Male_Chase", "male_persistent");
+    CHECK(s->rooms[0].epoch == 7 && !host->in_world && guest->in_world);
+    expect_world_packet(host, SESS_TRAVEL, &s->rooms[0]);
+    destroy_fixture(s);
+}
+
+static void lagging_player_can_reload_shared_checkpoint_without_restarting_partner(void) {
+    Server *s = fixture();
+    Player *host = &s->players[0], *guest = &s->players[1];
+    enter(s, guest, 7, 0, "Male_Chase", "male_persistent");
+    reach_checkpoint(s, host, "Male_Exit", "male_persistent");
+    enter(s, guest, 7, SESS_ENTER_RESET, "Male_Exit", "male_persistent");
+    CHECK(s->rooms[0].epoch == 7 && host->in_world && guest->in_world);
+    CHECK(guest->checkpoint_index == 2 && count_packets(host, SESS_TRAVEL) == 0);
+    destroy_fixture(s);
+}
+
+static void a_loading_player_cannot_reset_the_world(void) {
+    Server *s = fixture();
+    Player *guest = &s->players[1];
+    enter(s, guest, 7, SESS_ENTER_RESET, "Sewer_start", "sewer_persistent");
+    expect_redirect(s);
+    enter(s, guest, 7, SESS_ENTER_RESET, "Male_Chase", "male_persistent");
+    CHECK(s->rooms[0].epoch == 7 && guest->in_world && s->players[0].in_world);
+    CHECK(count_packets(&s->players[0], SESS_TRAVEL) == 0);
+    destroy_fixture(s);
+}
+
+static void a_new_shared_checkpoint_retargets_inflight_travel(void) {
+    Server *s = fixture();
+    Player *host = &s->players[0], *guest = &s->players[1];
+    session_request_travel(s, guest, 100.0);
+    CHECK(guest->travel_checkpoint == 1 && guest->travel_attempts == 1);
+    reach_checkpoint(s, host, "Male_Exit", "male_persistent");
+    CHECK(s->rooms[0].checkpoint_count == 2 && guest->travel_checkpoint == 1);
+    ol_conn_reset(&guest->conn, 1); // old transport travel packet was delivered
+    enter(s, guest, 7, 0, "Male_Chase", "male_persistent");
+    CHECK(guest->travel_checkpoint == 2 && guest->travel_attempts == 1);
+    expect_world_packet(guest, SESS_TRAVEL, &s->rooms[0]);
+    enter(s, guest, 7, 0, "Male_Exit", "male_persistent");
+    CHECK(guest->in_world && guest->checkpoint_index == 2 && guest->travel_attempts == 0);
+    destroy_fixture(s);
+}
+
+static void new_shared_checkpoint_restarts_exhausted_travel(void) {
+    Server *s = fixture();
+    Player *guest = &s->players[1];
+    session_request_travel(s, guest, 100.0);
+    for (int i = 1; i < SESSION_TRAVEL_MAX_ATTEMPTS; i++)
+        session_retry_travel(s, guest->travel_retry_at);
+    session_retry_travel(s, guest->travel_retry_at);
+    CHECK(guest->travel_retry_at == 0.0);
+    ol_conn_reset(&guest->conn, 1);
+    reach_checkpoint(s, &s->players[0], "Male_Exit", "male_persistent");
+    CHECK(guest->travel_attempts == 1 && guest->travel_checkpoint == 2);
+    expect_world_packet(guest, SESS_TRAVEL, &s->rooms[0]);
+    destroy_fixture(s);
+}
+
+static void explicit_solo_reset_starts_new_checkpoint_history(void) {
+    Server *s = fixture();
+    Room *room = &s->rooms[0];
+    Player *host = &s->players[0];
+    s->players[1].used = 0;
+    reach_checkpoint(s, host, "Male_Exit", "male_persistent");
+    CHECK(room->checkpoint_count == 2);
+    enter(s, host, 7, SESS_ENTER_RESET, "Male_Chase", "male_persistent");
+    CHECK(room->epoch == 8 && room->checkpoint_count == 1 && host->checkpoint_index == 1);
+    reach_checkpoint(s, host, "Male_Exit", "male_persistent");
+    CHECK(room->checkpoint_count == 2 && strcmp(room->world_cp, "Male_Exit") == 0);
+    destroy_fixture(s);
+}
+
+static void empty_checkpoint_and_simulator_cannot_advance_room(void) {
+    Server *s = fixture();
+    reach_checkpoint(s, &s->players[0], "", "male_persistent");
+    s->players[1].is_sim = 1;
+    s->players[1].in_world = 1;
+    s->players[1].checkpoint_index = 1;
+    reach_checkpoint(s, &s->players[1], "Male_Exit", "male_persistent");
+    CHECK(s->rooms[0].checkpoint_count == 1 && strcmp(s->rooms[0].world_cp, "Male_Chase") == 0);
+    destroy_fixture(s);
+}
+
+static void between_maps_the_shared_checkpoint_history_is_replaced(void) {
+    Server *s = fixture();
+    Room *room = &s->rooms[0];
+    Player *host = &s->players[0], *guest = &s->players[1];
+    enter(s, guest, 7, 0, "Male_Chase", "male_persistent");
+    reach_checkpoint(s, host, "Male_Exit", "male_persistent");
+    reach_checkpoint(s, host, "Sewer_Start", "sewer_persistent");
+    CHECK(room->epoch == 8 && room->checkpoint_count == 1);
+    CHECK(strcmp(room->world_cp, "Sewer_Start") == 0 && host->checkpoint_index == 1);
+    CHECK(!guest->in_world && guest->checkpoint_index == 0);
+    expect_world_packet(guest, SESS_TRAVEL, room);
+    destroy_fixture(s);
+}
+
 int main(void) {
     rejoin_at_different_checkpoint();
     rejoin_at_correct_checkpoint();
@@ -296,7 +457,7 @@ int main(void) {
     matching_epoch_wrong_map();
     matching_epoch_wrong_checkpoint_while_loading();
     stale_reset_cannot_replace_room();
-    existing_player_can_respawn();
+    existing_player_respawns_at_shared_checkpoint();
     current_world_reset_sends_peers_to_checkpoint();
     solo_player_can_start_a_new_world();
     travel_retries_until_world_acknowledgement();
@@ -305,7 +466,17 @@ int main(void) {
     normal_progress_does_not_force_a_reload();
     silent_desync_gets_redirected();
     matching_status_can_complete_a_stalled_join();
+    either_partner_can_advance_the_shared_checkpoint();
+    a_lagging_reset_cannot_rewind_the_other_player();
+    previously_reached_checkpoint_cannot_rewind_room();
+    lagging_player_can_reload_shared_checkpoint_without_restarting_partner();
+    a_loading_player_cannot_reset_the_world();
+    a_new_shared_checkpoint_retargets_inflight_travel();
+    new_shared_checkpoint_restarts_exhausted_travel();
+    explicit_solo_reset_starts_new_checkpoint_history();
+    empty_checkpoint_and_simulator_cannot_advance_room();
+    between_maps_the_shared_checkpoint_history_is_replaced();
     CHECK(ol_lane_for(CH_SESS, SESS_STATUS) == OL_LANE_STATE);
-    puts("PASS: 15 session-rejoin and automatic-resync regression scenarios");
+    puts("PASS: 25 session-rejoin, automatic-resync and shared-checkpoint regression scenarios");
     return EXIT_SUCCESS;
 }

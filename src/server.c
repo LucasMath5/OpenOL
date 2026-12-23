@@ -722,6 +722,7 @@ void server_disconnect(Server *s, Player *p) {
         server_clear_room_snapshots(s, room_idx);
         room->world_persist[0] = '\0';
         room->world_cp[0] = '\0';
+        room->checkpoint_count = 0;
         // The simulator waits for the next player's world.
         if (node) {
             node->in_world = 0;
@@ -970,6 +971,22 @@ static int world_name_eq(const char *a, const char *b) {
     return *a == *b;
 }
 
+static uint16_t checkpoint_index(const Room *room, const char *cp) {
+    for (uint16_t i = 0; i < room->checkpoint_count; i++) {
+        if (world_name_eq(room->checkpoint_history[i], cp)) return i + 1;
+    }
+    return 0;
+}
+
+static int record_shared_checkpoint(Room *room, const char *cp) {
+    size_t len = strlen(cp);
+    if (len == 0 || len >= MAX_WORLD_NAME || room->checkpoint_count >= MAX_SHARED_CHECKPOINTS) return 0;
+    memcpy(room->world_cp, cp, len + 1);
+    memcpy(room->checkpoint_history[room->checkpoint_count], cp, len + 1);
+    room->checkpoint_count++;
+    return 1;
+}
+
 static int write_world_msg(unsigned char *buf, unsigned char type, const Room *room) {
     int n = OL_HEADER_SIZE, cp_len = (int)strlen(room->world_cp), persist_len = (int)strlen(room->world_persist);
     memset(buf, 0, OL_HEADER_SIZE);
@@ -1006,6 +1023,7 @@ static void player_clear_world_snaps(Player *p) {
 
 static void session_clear_travel(Player *pl) {
     pl->travel_epoch = 0;
+    pl->travel_checkpoint = 0;
     pl->travel_attempts = 0;
     pl->travel_retry_at = 0.0;
     pl->world_mismatches = 0;
@@ -1015,12 +1033,15 @@ static void session_request_travel(Server *s, Player *pl, double now) {
     Room *room = &s->rooms[pl->room_idx];
     if (!room->world_persist[0]) return;
 
-    if (pl->in_world || pl->travel_epoch != room->epoch) {
+    if (pl->in_world || pl->travel_epoch != room->epoch ||
+        pl->travel_checkpoint != room->checkpoint_count) {
         session_clear_travel(pl);
         player_clear_world_snaps(pl);
         pl->travel_epoch = room->epoch;
+        pl->travel_checkpoint = room->checkpoint_count;
     }
     pl->in_world = 0;
+    pl->checkpoint_index = 0;
     if (pl->travel_attempts >= SESSION_TRAVEL_MAX_ATTEMPTS) return;
     if (pl->travel_attempts > 0 && now < pl->travel_retry_at) return;
     if (ol_conn_reliable_room(&pl->conn) == 0) {
@@ -1041,6 +1062,7 @@ static void session_wait_for_enter(Server *s, Player *pl, double now) {
     session_clear_travel(pl);
     player_clear_world_snaps(pl);
     pl->in_world = 0;
+    pl->checkpoint_index = 0;
     if (!room->world_persist[0]) return;
     if (pl->is_sim) {
         session_request_travel(s, pl, now);
@@ -1048,6 +1070,7 @@ static void session_wait_for_enter(Server *s, Player *pl, double now) {
         // Let the normal entry handshake finish first. A missing entry report
         // must not leave a connected guest stuck in the intro map indefinitely.
         pl->travel_epoch = room->epoch;
+        pl->travel_checkpoint = room->checkpoint_count;
         pl->travel_retry_at = now + SESSION_TRAVEL_RETRY_SEC;
     }
 }
@@ -1060,7 +1083,8 @@ static void session_retry_travel(Server *s, double now) {
         Room *room = &s->rooms[pl->room_idx];
         if (!room->world_persist[0]) {
             session_clear_travel(pl);
-        } else if (pl->travel_epoch == room->epoch && pl->travel_attempts >= SESSION_TRAVEL_MAX_ATTEMPTS) {
+        } else if (pl->travel_epoch == room->epoch && pl->travel_checkpoint == room->checkpoint_count &&
+                   pl->travel_attempts >= SESSION_TRAVEL_MAX_ATTEMPTS) {
             server_log(s, "Room '%s' resync ID=%d: no world acknowledgement after %d attempts",
                        room->code, pl->id, pl->travel_attempts);
             pl->travel_retry_at = 0.0;
@@ -1075,6 +1099,7 @@ static void session_join(Server *s, Player *pl) {
     unsigned char end[OL_HEADER_SIZE + 2];
     session_clear_travel(pl);
     pl->in_world = 1;
+    pl->checkpoint_index = room->checkpoint_count;
     pl->hero_known = 0;  // a new spawn point is not movement
     if (room->sim_owner == 0)
         sim_set_owner(s, pl->room_idx, pl->id);
@@ -1103,8 +1128,9 @@ static void session_new_world(Server *s, Player *pl, const char *cp, const char 
     // A new world starts with the simulator in charge, even while it is still loading.
     if (node)
         sim_set_owner(s, pl->room_idx, node->id);
-    strncpy(room->world_cp, cp, MAX_WORLD_NAME - 1);
-    room->world_cp[MAX_WORLD_NAME - 1] = '\0';
+    room->world_cp[0] = '\0';
+    room->checkpoint_count = 0;
+    record_shared_checkpoint(room, cp);
     strncpy(room->world_persist, persist, MAX_WORLD_NAME - 1);
     room->world_persist[MAX_WORLD_NAME - 1] = '\0';
     if (++room->epoch == 0) room->epoch = 1;
@@ -1113,6 +1139,7 @@ static void session_new_world(Server *s, Player *pl, const char *cp, const char 
         Player *p = &s->players[i];
         if (!p->used || p->room_idx != pl->room_idx) continue;
         player_clear_world_snaps(p);
+        p->checkpoint_index = 0;
         if (p != pl) {
             session_request_travel(s, p, mono_now());
         }
@@ -1134,7 +1161,7 @@ static void session_enter(Server *s, Player *pl, const char *data, int len) {
     off = read_world_str(data, len, off, cp);
     if (off < 0) return;
     off = read_world_str(data, len, off, persist);
-    if (off < 0 || !persist[0]) return;
+    if (off != len || !persist[0]) return;
 
     // The simulator follows the players and never changes the world for them.
     if (pl->is_sim) {
@@ -1153,15 +1180,28 @@ static void session_enter(Server *s, Player *pl, const char *data, int len) {
     // replace its world just because the other player has not finished loading.
     alone = server_room_player_count(s, pl->room_idx) == 1;
 
+    // The original client uses RESET for both starting checkpoints and some
+    // reloads. In an active duo, a reset to a known older checkpoint or from a
+    // player who is behind must not rewind the other player's progress.
+    if ((flags & SESS_ENTER_RESET) && !alone && room->world_persist[0]) {
+        if (!pl->in_world || (current_epoch && same_persist && room->checkpoint_count > 0 &&
+            (pl->checkpoint_index != room->checkpoint_count || (!same_checkpoint && checkpoint_index(room, cp))))) {
+            if (current_epoch && same_persist && same_checkpoint)
+                session_join(s, pl);
+            else
+                session_request_travel(s, pl, mono_now());
+            return;
+        }
+    }
     if (!room->world_persist[0]
         || (alone && !same_persist)
         || ((flags & SESS_ENTER_RESET) && (current_epoch || alone))) {
         session_new_world(s, pl, cp, persist);
     } else if (!(flags & SESS_ENTER_RESET) && same_persist
-               && (same_checkpoint || (current_epoch && pl->in_world))) {
-        // A newcomer or a player following a travel must reach the checkpoint
-        // of the room before receiving its world baseline. An existing player
-        // in the current world may respawn at an older checkpoint in that map.
+               && (same_checkpoint || (!room->world_cp[0] && current_epoch && pl->in_world))) {
+        // All arrivals, including local respawns, use the shared checkpoint.
+        // Before the first checkpoint is known, accept the existing player's spawn.
+        if (!room->world_cp[0]) record_shared_checkpoint(room, cp);
         session_join(s, pl);
     } else {
         // Reissue the travel for a mismatched map/checkpoint or stale reset.
@@ -1206,13 +1246,36 @@ static void session_checkpoint(Server *s, Player *pl, const char *data, int len)
     int off = read_world_str(data, len, OL_HEADER_SIZE, cp);
     if (off < 0 || !pl->in_world || pl->is_sim) return;
     off = read_world_str(data, len, off, persist);
-    if (off < 0 || !persist[0]) return;
+    if (off != len || !cp[0] || !persist[0]) return;
 
-    if (world_name_eq(persist, room->world_persist)) {
-        strncpy(room->world_cp, cp, MAX_WORLD_NAME - 1);
-        room->world_cp[MAX_WORLD_NAME - 1] = '\0';
-    } else {
+    if (!world_name_eq(persist, room->world_persist)) {
         session_new_world(s, pl, cp, persist);
+        return;
+    }
+
+    uint16_t index = checkpoint_index(room, cp);
+    if (index) {
+        pl->checkpoint_index = index;
+        return;
+    }
+    // A player catching up can still report checkpoints that the first player
+    // bypassed. Until they reach the shared checkpoint, do not let these reports
+    // replace the recovery target for everyone.
+    if (pl->checkpoint_index != room->checkpoint_count) return;
+    if (!record_shared_checkpoint(room, cp)) {
+        server_log(s, "Room '%s' shared checkpoint history full; keeping %s", room->code, room->world_cp);
+        return;
+    }
+    pl->checkpoint_index = room->checkpoint_count;
+    server_log(s, "Room '%s' shared checkpoint: %s (ID=%d)", room->code, room->world_cp, pl->id);
+    // Keep players who are already in the world playing. Only a player whose
+    // previous travel exhausted its retries needs a fresh attempt immediately.
+    for (int i = 0; i < MAX_CLIENTS; i++) {
+        Player *p = &s->players[i];
+        if (p->used && p->room_idx == pl->room_idx && !p->in_world &&
+            p->travel_epoch == room->epoch && p->travel_attempts >= SESSION_TRAVEL_MAX_ATTEMPTS &&
+            p->travel_retry_at == 0.0)
+            session_request_travel(s, p, mono_now());
     }
 }
 
@@ -1236,6 +1299,7 @@ static void notify_player_left(Server *s, const Player *pl) {
 static void session_leave(Server *s, Player *pl) {
     if (!pl->in_world) return;
     pl->in_world = 0;
+    pl->checkpoint_index = 0;
     session_clear_travel(pl);
     if (s->rooms[pl->room_idx].sim_owner == pl->id)
         sim_set_owner(s, pl->room_idx, sim_next_owner(s, pl->room_idx, pl->id));

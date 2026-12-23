@@ -98,6 +98,7 @@ static inline double mono_now() {
 #define MAX_PASSWORD    80   // stored form: OL_PASSWORD_PREFIX + 64 hex digits
 #define MAX_IP          46      // IPv6 max
 #define MAX_WORLD_NAME  128
+#define MAX_SHARED_CHECKPOINTS 256
 
 #define DEFAULT_PORT    7777
 #define DEFAULT_IP      "0.0.0.0"
@@ -207,6 +208,10 @@ typedef struct {
     char     world_persist[MAX_WORLD_NAME];
     char     world_cp[MAX_WORLD_NAME];
     uint16_t epoch;
+    // Checkpoints visited in the current world, in shared progression order.
+    // Index 0 means no checkpoint; checkpoint_count identifies the current one.
+    char     checkpoint_history[MAX_SHARED_CHECKPOINTS][MAX_WORLD_NAME];
+    uint16_t checkpoint_count;
     int      sim_owner;  // player_id of the client running enemy AI, 0 = none
 } Room;
 
@@ -322,7 +327,9 @@ typedef struct {
     int      pending_disconnect;  // set while a datagram is being processed
     int      in_world;            // receives and sends world traffic
     int      is_sim;              // headless simulator: runs enemy AI, players never see it
+    uint16_t checkpoint_index;    // last shared checkpoint reached in this world
     uint16_t travel_epoch;        // room epoch we are waiting for the player to enter
+    uint16_t travel_checkpoint;   // shared checkpoint revision of the travel request
     int      travel_attempts;     // application-level travel requests already sent
     double   travel_retry_at;     // monotonic deadline, 0 when no retry is scheduled
     int      world_mismatches;    // consecutive status reports from the wrong world

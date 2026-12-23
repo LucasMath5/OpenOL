@@ -25,6 +25,12 @@ To build it, see [docs/BUILD.md](./docs/BUILD.md). To run it in a container, see
 - **Two interface types**: TUI (console with a scrolling log and an input line) and a GUI built on ImGui
 - **Packet rate limiting** and automatic timeout of inactive clients
 
+### Shared checkpoints (Duo preview)
+
+When either player reaches a new checkpoint after reaching the room's current checkpoint, it becomes the recovery point for both players. A player catching up cannot replace it with an older checkpoint or a checkpoint the other player previously skipped. Rejoining or respawning at a different checkpoint within the map redirects only that player to the shared one. Players already moving through the map keep playing normally.
+
+The relay retains checkpoints for the current world while the room is active. Changing maps or explicitly restarting a solo room starts a new checkpoint history. The existing 2.2.0 client's session messages support this behaviour without a client rebuild.
+
 ## Configuration
 
 All settings are stored in the `relay.db` file (JSON format), which is created next to the executable. Rooms, password hashes and bans are kept there as well:
