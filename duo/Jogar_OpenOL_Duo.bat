@@ -21,9 +21,9 @@ $releaseVersion = '2.2.0'
 $releaseUrl = 'https://github.com/ShyKiss/OpenOL/releases/download/2.2.0/OpenOL.zip'
 $releaseSha256 = '307B3B3834F6EFBBA940440133D1CF19ED68FF2C32E585A6CE95CC407A5C8DA9'
 $expectedFileCount = 194
-$duoVersion = '0.2.0-preview'
+$duoVersion = '0.3.0-preview'
 $duoUrl = 'https://raw.githubusercontent.com/LucasMath5/OpenOL/duo-launcher/duo'
-$relaySha256 = 'C70FEAB31A104E0B71C745C669D53E061B27EFDEF469653055631EB3C4B1F8EC'
+$relaySha256 = 'A033C95251CA65EFE3448DEFDD6131E82E67003DD4CDA518868FB6F7CAB14F5A'
 $portholeVersion = '4.0.0'
 $portholeUrl = 'https://github.com/SeStudio/porthole/releases/download/v4.0.0/porthole-4.0.0-windows-x86_64.zip'
 $portholeSha256 = 'FA50EED325F46EBBC5DF94A96609153A6EF94A29CE2E1E2FE1D48F033F4C49DA'
@@ -305,15 +305,22 @@ function Get-DuoRelease {
         clientVersion = $releaseVersion
         relayFile = "OpenOL_Relay-duo-v$duoVersion.exe"
         relaySha256 = $relaySha256
+        previous = @([pscustomobject]@{
+            version = '0.2.0-preview'
+            clientVersion = '2.2.0'
+            relayFile = 'OpenOL_Relay-duo-v0.2.0-preview.exe'
+            relaySha256 = 'C70FEAB31A104E0B71C745C669D53E061B27EFDEF469653055631EB3C4B1F8EC'
+        })
     }
+    $manifestUrl = "$duoUrl/release.json?v=$duoVersion"
     try {
         $curl = Get-Command curl.exe -ErrorAction SilentlyContinue
         if ($curl) {
-            $json = & $curl.Source --fail --location --silent --show-error --connect-timeout 8 --max-time 15 "$duoUrl/release.json"
+            $json = & $curl.Source --fail --location --silent --show-error --connect-timeout 8 --max-time 15 $manifestUrl
             if ($LASTEXITCODE -ne 0) { throw 'Consulta de atualizacao falhou.' }
             $remote = ($json -join "`n") | ConvertFrom-Json
         } else {
-            $remote = Invoke-RestMethod -Uri "$duoUrl/release.json" -TimeoutSec 15
+            $remote = Invoke-RestMethod -Uri $manifestUrl -TimeoutSec 15
         }
     } catch {
         Write-Host "Consulta de atualizacao indisponivel. Usando Duo $duoVersion." -ForegroundColor Yellow
@@ -322,12 +329,29 @@ function Get-DuoRelease {
     if ($remote.clientVersion -ne $releaseVersion) {
         throw 'Nova versao com outro cliente OpenOL. Baixe o BAT atualizado da pagina do GitHub.'
     }
-    if ($remote.version -notmatch '^\d+\.\d+\.\d+(?:-preview)?$' -or
-        $remote.relayFile -cne "OpenOL_Relay-duo-v$($remote.version).exe" -or
-        $remote.relaySha256 -notmatch '^[a-fA-F0-9]{64}$') {
-        throw 'Manifesto de atualizacao do Duo invalido.'
+    $entries = @($remote) + @($remote.previous | Where-Object { $_ })
+    foreach ($entry in $entries) {
+        if ($entry.clientVersion -ne $releaseVersion -or
+            $entry.version -notmatch '^\d+\.\d+\.\d+(?:-preview)?$' -or
+            $entry.relayFile -cne "OpenOL_Relay-duo-v$($entry.version).exe" -or
+            $entry.relaySha256 -notmatch '^[a-fA-F0-9]{64}$') {
+            throw 'Manifesto de atualizacao do Duo invalido.'
+        }
     }
     return $remote
+}
+
+function Select-DuoRelease([object]$Latest) {
+    $versions = @($Latest) + @($Latest.previous | Where-Object { $_ })
+    for ($i = 0; $i -lt $versions.Count; $i++) {
+        $label = if ($i -eq 0) { ' (mais recente)' } else { ' (anterior)' }
+        Write-Host "$($i + 1) - Duo $($versions[$i].version)$label"
+    }
+    do {
+        $number = 0
+        $choice = Read-Host 'Escolha a versao do relay'
+    } until ([int]::TryParse($choice, [ref]$number) -and $number -ge 1 -and $number -le $versions.Count)
+    return $versions[$number - 1]
 }
 
 function Test-InstalledPackage([string]$GameRoot, [string]$SourceRoot) {
@@ -528,12 +552,17 @@ function Invoke-Duo {
         Write-Host 'Abra a Steam, faca login e aguarde ficar online.'
         [void](Read-Host 'Depois pressione ENTER')
     }
-    $release = Get-DuoRelease
-    Write-Host "OpenOL Duo $($release.version) | cliente $releaseVersion" -ForegroundColor Cyan
-    Write-Host '1 - Criar partida (anfitriao)'
-    Write-Host '2 - Entrar na partida (convidado)'
-    Write-Host '3 - Apenas instalar/atualizar o jogo'
-    do { $role = Read-Host 'Escolha 1, 2 ou 3' } until ($role -in @('1','2','3'))
+    $latest = Get-DuoRelease
+    $release = $latest
+    do {
+        Write-Host "OpenOL Duo $($release.version) | cliente $releaseVersion" -ForegroundColor Cyan
+        Write-Host '1 - Criar partida (anfitriao)'
+        Write-Host '2 - Entrar na partida (convidado)'
+        Write-Host '3 - Apenas instalar/atualizar o jogo'
+        Write-Host '4 - Escolher outra versao do relay (anfitriao)'
+        $role = Read-Host 'Escolha 1, 2, 3 ou 4'
+        if ($role -eq '4') { $release = Select-DuoRelease $latest }
+    } until ($role -in @('1','2','3'))
     if ($role -ne '3') { Stop-AbandonedDuoProcesses; Assert-PortFree }
     Invoke-PrepareGame $gameRoot
     if ($role -eq '3') { Write-Host 'Preparacao concluida.'; return }
