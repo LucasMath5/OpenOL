@@ -29,6 +29,8 @@ target_compile_options(OpenOL_Relay PRIVATE
 
 if(WIN32)
     target_link_libraries(OpenOL_Relay PRIVATE ws2_32)
+    add_executable(OpenOL_Duo_Voice duo_voice_win.cpp ol_transport.c ol_crypto.c third_party/monocypher/monocypher.c)
+    target_link_libraries(OpenOL_Duo_Voice PRIVATE ws2_32 winmm user32)
 endif()
 
 option(BUILD_TESTING "Build relay regression tests" OFF)
@@ -39,8 +41,18 @@ if(BUILD_TESTING)
         db.c ol_transport.c ol_crypto.c third_party/monocypher/monocypher.c)
     if(WIN32)
         target_link_libraries(session_rejoin_test PRIVATE ws2_32)
+    else()
+        target_link_libraries(session_rejoin_test PRIVATE m)
     endif()
     add_test(NAME session_rejoin COMMAND session_rejoin_test)
+    add_executable(duo_voice_test tests/duo_voice_test.c
+        db.c ol_transport.c ol_crypto.c third_party/monocypher/monocypher.c)
+    if(WIN32)
+        target_link_libraries(duo_voice_test PRIVATE ws2_32)
+    else()
+        target_link_libraries(duo_voice_test PRIVATE m)
+    endif()
+    add_test(NAME duo_voice COMMAND duo_voice_test)
 endif()
 
 # ---------------------------------------------------------------------------

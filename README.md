@@ -31,6 +31,12 @@ When either player reaches a new checkpoint after reaching the room's current ch
 
 The relay retains checkpoints for the current world while the room is active. Changing maps or explicitly restarting a solo room starts a new checkpoint history. The existing 2.2.0 client's session messages support this behaviour without a client rebuild.
 
+### Proximity voice (Duo preview)
+
+The Windows `OpenOL_Duo_Voice` companion uses the relay's existing encrypted UDP transport through the private Duo tunnel, without injecting code into Outlast. The standalone relay accepts up to two voice companions only when bound to `127.0.0.1` and started with `OPENOL_DUO_VOICE=1`. Voice companions link to the unique game nickname in the same room; they do not count as players.
+
+The companion calibrates ambient noise, whisper, conversation and loud voice locally. It stores the measured levels and the microphone name, and sends 16 kHz mono audio only when voice is enabled. The relay applies distance falloff and left/right direction using recent game positions and yaw. Initial radii are 200/800/1500/2500 world units. Players in another map, loading, out of range or without fresh positions receive no voice frames. Enemy-authority noise events contain the intensity, location and radius, but the original 2.2.0 client does not act on the event. The experimental client hearing integration requires rebuilding and playtesting OpenOL.
+
 ## Configuration
 
 All settings are stored in the `relay.db` file (JSON format), which is created next to the executable. Rooms, password hashes and bans are kept there as well:

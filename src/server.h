@@ -11,6 +11,7 @@
 #include "db.h"
 #include "ol_transport.h"
 #include "ol_crypto.h"
+#include "duo_voice.h"
 
 // ---------------------------------------------------------------------------
 // Platform
@@ -338,6 +339,7 @@ typedef struct {
     // Hero checks: last accepted state.
     int      hero_known;
     float    hero_pos[3];
+    uint16_t hero_yaw;      // game rotator yaw, for directional voice
     double   hero_time;
     int      hero_health;
     int      hits_this_second;
@@ -348,6 +350,22 @@ typedef struct {
     uint64_t tx_bytes;
     uint32_t violations;
 } Player;
+
+typedef struct {
+    int      used;
+    int      room_idx;
+    Addr     addr;
+    OlConn   conn;
+    uint8_t  hs_client_pub[32];
+    uint8_t  hs_session_pub[32];
+    char     nick[MAX_NICK];
+    int      player_id;
+    double   last_seen;
+    double   next_noise_at;
+    double   frame_credit;
+    double   frame_rate_at;
+    int      pending_close;
+} DuoVoicePeer;
 
 // ---------------------------------------------------------------------------
 // Server state
@@ -376,6 +394,8 @@ typedef struct {
     Room           rooms[MAX_ROOMS];
     int            n_rooms;
     Player         players[MAX_CLIENTS];
+    DuoVoicePeer   voice_peers[DV_MAX_PEERS];
+    int            voice_enabled;
     int            n_players;     // used slots (may have holes)
     DoorSnapshot    doors[MAX_DOOR_SNAPSHOTS];
     PushSnapshot    pushables[MAX_PUSH_SNAPSHOTS];

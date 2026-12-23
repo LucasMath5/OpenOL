@@ -101,6 +101,7 @@
 #define SESS_PLAYER_LEFT  0x07   /* S->C [player_id LE4] - player left the world */
 #define SESS_SIM_OWNER    0x08   /* S->C [player_id LE4] - the only client that runs enemy AI; 0 = none */
 #define SESS_STATUS       0x09   /* C->S [epoch LE2][cp][persist] - periodic world status */
+#define SESS_VOICE_NOISE  0x0A   /* S->AI authority [epoch LE2][player id LE4][level][radius LE2][XYZ f32] */
 
 #define SESS_ENTER_RESET  0x01   /* restart the world at this checkpoint */
 

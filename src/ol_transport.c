@@ -317,6 +317,6 @@ int ol_lane_for(uint8_t channel, uint8_t type) {
     if (channel == CH_HERO && (type == HERO_STATE || type == HERO_HEAD_ROT)) return OL_LANE_STATE;
     if (channel == CH_ENEMY && type == ENEMY_LOC) return OL_LANE_STATE;
     if (channel == CH_SRV && type == SRV_PING) return OL_LANE_STATE;
-    if (channel == CH_SESS && type == SESS_STATUS) return OL_LANE_STATE;
+    if (channel == CH_SESS && (type == SESS_STATUS || type == SESS_VOICE_NOISE)) return OL_LANE_STATE;
     return OL_LANE_RELIABLE;
 }

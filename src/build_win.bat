@@ -37,6 +37,8 @@ if %ERRORLEVEL% neq 0 ( echo CLI build failed. & exit /b %ERRORLEVEL% )
 
 copy /Y build_win\cmake_cli\OpenOL_Relay.exe dist\OpenOL_Relay.exe
 echo Built: dist\OpenOL_Relay.exe  (%BUILD_TYPE%)
+copy /Y build_win\cmake_cli\OpenOL_Duo_Voice.exe dist\OpenOL_Duo_Voice.exe
+echo Built: dist\OpenOL_Duo_Voice.exe  (%BUILD_TYPE%)
 
 if "%BUILD_GUI%"=="OFF" exit /b 0
 

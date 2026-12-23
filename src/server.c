@@ -1540,6 +1540,7 @@ static int hero_state_accept(Server *s, Player *pl, const char *data, int len) {
             hero_violation(s, pl, "gained health too fast");
     }
     memcpy(pl->hero_pos, pos, sizeof(pos));
+    pl->hero_yaw = dv_read16((const uint8_t *)state + 14);
     pl->hero_time = now;
     pl->hero_health = health;
     pl->hero_known = 1;
@@ -2058,10 +2059,247 @@ static Player *find_player_by_conn_id(Server *s, uint64_t conn_id) {
     return NULL;
 }
 
+// ---------------------------------------------------------------------------
+// Duo voice companions: separate encrypted sessions, never game players.
+// Enabled only for the private loopback relay used by the Duo launcher.
+// ---------------------------------------------------------------------------
+
+static void voice_send_raw(Server *s, const Addr *addr, const uint8_t *inner, int len) {
+    uint8_t packet[OL_MAX_DATAGRAM + 1];
+    if (len <= 0 || len > OL_MAX_DATAGRAM) return;
+    packet[0] = DV_MARKER;
+    memcpy(packet + 1, inner, len);
+    server_send_raw(s, addr, (const char *)packet, len + 1);
+}
+
+static void voice_free(DuoVoicePeer *peer) {
+    ol_conn_free(&peer->conn);
+    memset(peer, 0, sizeof(*peer));
+}
+
+static void voice_result(Server *s, const Addr *addr, const OlHsAuth *auth, const DuoVoicePeer *peer) {
+    uint8_t result[9], sealed[OL_HS_RESULT_MAX];
+    int len = 1;
+    result[0] = peer ? DV_READY : DV_REFUSED;
+    if (peer) {
+        for (int i = 0; i < 8; i++) result[1 + i] = (uint8_t)(peer->conn.conn_id >> (8 * i));
+        len = sizeof(result);
+    }
+    len = ol_hs_server_result(auth->result_key, peer ? peer->hs_session_pub : NULL, result, len, sealed);
+    voice_send_raw(s, addr, sealed, len);
+}
+
+static void voice_auth(Server *s, const Addr *addr, const uint8_t *data, int len) {
+    OlHsAuth auth;
+    char ip[MAX_IP];
+    DuoVoicePeer *slot = NULL;
+    double now = mono_now();
+    if (!ol_hs_server_auth(&s->hs, &addr->sa, sizeof(addr->sa), (uint32_t)time(NULL), data, len, &auth)) return;
+    for (int i = 0; i < DV_MAX_PEERS; i++) {
+        DuoVoicePeer *peer = &s->voice_peers[i];
+        if (peer->used && memcmp(peer->hs_client_pub, auth.client_pub, 32) == 0) {
+            peer->addr = *addr;
+            peer->last_seen = now;
+            voice_result(s, addr, &auth, peer);
+            return;
+        }
+        if (peer->used && addr_eq(&peer->addr, addr)) slot = peer;
+        else if (!slot && (!peer->used || now - peer->last_seen > 12.0)) slot = peer;
+    }
+    addr_ip_str(addr, ip, sizeof(ip));
+    if (!hello_check_rate(ip)) return;
+    Room *room = server_find_room(s, auth.room);
+    DBRoom *dbroom = db_find_room(&s->db, auth.room);
+    if (!slot || !room || auth.role != OL_ROLE_PLAYER || db_find_ban(&s->db, ip) ||
+        (dbroom && db_find_room_ban(dbroom, ip)) || (room->password[0] && !room_password_ok(room, &auth))) {
+        voice_result(s, addr, &auth, NULL);
+        return;
+    }
+    uint8_t pub[32];
+    if (!ol_hs_server_session(&auth, pub)) return;
+    voice_free(slot);
+    slot->used = 1;
+    slot->addr = *addr;
+    slot->room_idx = (int)(room - s->rooms);
+    slot->last_seen = now;
+    slot->frame_rate_at = now;
+    slot->frame_credit = 6.0;
+    memcpy(slot->hs_client_pub, auth.client_pub, 32);
+    memcpy(slot->hs_session_pub, pub, 32);
+    ol_conn_reset(&slot->conn, gen_conn_id());
+    ol_conn_set_keys(&slot->conn, auth.s2c_key, auth.c2s_key);
+    voice_result(s, addr, &auth, slot);
+}
+
+static Player *voice_bound_player(Server *s, DuoVoicePeer *peer) {
+    Player *p = server_find_player_by_id(s, peer->player_id);
+    if (p && !p->is_sim && p->room_idx == peer->room_idx && world_name_eq(p->nick, peer->nick)) return p;
+    peer->player_id = 0;
+    return NULL;
+}
+
+static void voice_bind(Server *s, DuoVoicePeer *peer, const uint8_t *data, int len) {
+    if (len < 2 || data[1] == 0 || data[1] >= MAX_NICK || len != 2 + data[1]) return;
+    for (int i = 0; i < data[1]; i++) if (data[2 + i] < 32 || data[2 + i] > 126) return;
+    char nick[MAX_NICK];
+    memcpy(nick, data + 2, data[1]);
+    nick[data[1]] = '\0';
+    if (!world_name_eq(peer->nick, nick)) {
+        strcpy(peer->nick, nick);
+        peer->player_id = 0;
+    }
+
+    Player *found = NULL;
+    int matches = 0;
+    for (int i = 0; i < MAX_CLIENTS; i++) {
+        Player *p = &s->players[i];
+        if (p->used && !p->is_sim && p->room_idx == peer->room_idx && world_name_eq(p->nick, peer->nick)) {
+            found = p;
+            matches++;
+        }
+    }
+    uint8_t status[7 + 8 * MAX_NICK] = {DV_STATUS, DV_WAITING, 0, 0, 0, 0, 0};
+    if (matches > 1) status[1] = DV_AMBIGUOUS;
+    if (matches == 1) {
+        status[1] = DV_LINKED;
+        for (int i = 0; i < DV_MAX_PEERS; i++) {
+            DuoVoicePeer *other = &s->voice_peers[i];
+            if (other->used && other != peer && voice_bound_player(s, other) == found) status[1] = DV_ALREADY_LINKED;
+        }
+    }
+    if (status[1] == DV_LINKED) {
+        if (peer->player_id != found->id) peer->next_noise_at = 0.0;
+        peer->player_id = found->id;
+        dv_write32(status + 2, (uint32_t)found->id);
+    } else {
+        peer->player_id = 0;
+    }
+    int size = 7;
+    for (int i = 0; i < MAX_CLIENTS && status[6] < 8; i++) {
+        Player *p = &s->players[i];
+        if (!p->used || p->is_sim || p->room_idx != peer->room_idx) continue;
+        int n = (int)strlen(p->nick);
+        status[size++] = (uint8_t)n;
+        memcpy(status + size, p->nick, n);
+        size += n;
+        status[6]++;
+    }
+    ol_conn_send(&peer->conn, OL_LANE_STATE, status, size);
+}
+
+static int voice_in_world(const Player *p, double now) {
+    return p && p->in_world && p->hero_known && p->hero_health > 0 && now - p->hero_time < 2.0;
+}
+
+static void voice_noise(Server *s, DuoVoicePeer *peer, const Player *source, unsigned level, double now) {
+    if (now < peer->next_noise_at) return;
+    Room *room = &s->rooms[source->room_idx];
+    Player *owner = server_find_player_by_id(s, room->sim_owner);
+    if (!owner || !owner->in_world || owner->room_idx != source->room_idx) return;
+    uint8_t msg[OL_HEADER_SIZE + DV_NOISE_SIZE] = {CH_SESS, SESS_VOICE_NOISE};
+    uint8_t *payload = msg + OL_HEADER_SIZE;
+    dv_write16(payload, room->epoch);
+    dv_write32(payload + 2, (uint32_t)source->id);
+    payload[6] = (uint8_t)level;
+    dv_write16(payload + 7, dv_radius(level));
+    memcpy(payload + 9, source->hero_pos, 12);
+    player_send(owner, (const char *)msg, sizeof(msg));
+    peer->next_noise_at = now + 0.75;
+}
+
+static void voice_frame(Server *s, DuoVoicePeer *peer, const uint8_t *data, int len, double now) {
+    if (len != DV_FRAME_SIZE || !dv_radius(data[3])) return;
+    peer->frame_credit += (now - peer->frame_rate_at) * 60.0;
+    peer->frame_rate_at = now;
+    if (peer->frame_credit > 6.0) peer->frame_credit = 6.0;
+    if (peer->frame_credit < 1.0) return;
+    peer->frame_credit -= 1.0;
+    Player *source = voice_bound_player(s, peer);
+    if (!voice_in_world(source, now)) return;
+    voice_noise(s, peer, source, data[3], now);
+    for (int i = 0; i < DV_MAX_PEERS; i++) {
+        DuoVoicePeer *other = &s->voice_peers[i];
+        if (!other->used || other == peer || other->room_idx != peer->room_idx) continue;
+        Player *listener = voice_bound_player(s, other);
+        uint8_t gain;
+        int8_t pan;
+        if (!voice_in_world(listener, now) || listener == source ||
+            !dv_spatial(source->hero_pos, listener->hero_pos, listener->hero_yaw, data[3], &gain, &pan)) continue;
+        uint8_t msg[DV_AUDIO_SIZE] = {DV_AUDIO, data[1], data[2], data[3], gain, (uint8_t)pan};
+        memcpy(msg + 6, data + 4, DV_PCM_BYTES);
+        ol_conn_send(&other->conn, OL_LANE_STATE, msg, sizeof(msg));
+    }
+}
+
+typedef struct {
+    Server *s;
+    DuoVoicePeer *peer;
+} DuoVoiceContext;
+
+static void voice_deliver(void *user, int lane, uint8_t *data, int len) {
+    DuoVoiceContext *ctx = (DuoVoiceContext *)user;
+    (void)lane;
+    if (len <= 0 || ctx->peer->pending_close) return;
+    if (data[0] == DV_BIND) voice_bind(ctx->s, ctx->peer, data, len);
+    else if (data[0] == DV_FRAME) voice_frame(ctx->s, ctx->peer, data, len, mono_now());
+    else if (data[0] == DV_BYE && len == 1) ctx->peer->pending_close = 1;
+}
+
+static void voice_transport_send(void *user, const uint8_t *data, int len) {
+    DuoVoiceContext *ctx = (DuoVoiceContext *)user;
+    voice_send_raw(ctx->s, &ctx->peer->addr, data, len);
+}
+
+static void voice_handle_packet(Server *s, const Addr *addr, const uint8_t *data, int len) {
+    if (!s->voice_enabled || len <= 0 || len > OL_MAX_DATAGRAM) return;
+    if (data[0] == OL_HS_HELLO && len >= OL_HS_HELLO_BYTES && data[1] == OL_HS_VERSION) {
+        uint8_t out[OL_HS_CHALLENGE_BYTES];
+        ol_hs_server_challenge(&s->hs, &addr->sa, sizeof(addr->sa), (uint32_t)time(NULL), out);
+        voice_send_raw(s, addr, out, sizeof(out));
+    } else if (data[0] == OL_HS_AUTH) {
+        voice_auth(s, addr, data, len);
+    } else if (data[0] == OL_MAGIC) {
+        uint64_t id;
+        if (!ol_peek_conn_id(data, len, &id)) return;
+        for (int i = 0; i < DV_MAX_PEERS; i++) {
+            DuoVoicePeer *peer = &s->voice_peers[i];
+            if (!peer->used || peer->conn.conn_id != id) continue;
+            DuoVoiceContext ctx = {s, peer};
+            double now = mono_now();
+            if (ol_conn_on_datagram(&peer->conn, now, data, len, voice_deliver, &ctx)) {
+                peer->addr = *addr;
+                peer->last_seen = now;
+                if (peer->pending_close) voice_free(peer);
+            }
+            return;
+        }
+    }
+}
+
+static void voice_poll(Server *s) {
+    if (!s->voice_enabled) return;
+    double now = mono_now();
+    for (int i = 0; i < DV_MAX_PEERS; i++) {
+        DuoVoicePeer *peer = &s->voice_peers[i];
+        if (!peer->used) continue;
+        if (now - peer->last_seen > 12.0) {
+            voice_free(peer);
+        } else {
+            DuoVoiceContext ctx = {s, peer};
+            ol_conn_flush(&peer->conn, now, voice_transport_send, &ctx);
+        }
+    }
+}
+
 void handle_packet(Server *s, const char *data, int len, const Addr *addr) {
     if (len <= 0) return;
     s->stats.rx_bytes += (uint64_t)len;
     s->stats.rx_packets++;
+
+    if ((unsigned char)data[0] == DV_MARKER) {
+        voice_handle_packet(s, addr, (const uint8_t *)data + 1, len - 1);
+        return;
+    }
 
     if ((unsigned char)data[0] == OL_MAGIC) {
         TransportCtx ctx;
@@ -2193,6 +2431,10 @@ void server_init(Server *s, uint16_t port, const char *name, const char *bind_ip
         if (sim_secret)
             strncpy(s->sim_secret, sim_secret, sizeof(s->sim_secret) - 1);
     }
+    {
+        const char *voice = getenv("OPENOL_DUO_VOICE");
+        s->voice_enabled = voice && strcmp(voice, "1") == 0 && strcmp(s->bind_ip, "127.0.0.1") == 0;
+    }
 
     s->sock = socket(AF_INET, SOCK_DGRAM, 0);
     if (s->sock == INVALID_SOCK) {
@@ -2290,12 +2532,15 @@ void server_poll(Server *s) {
     log_stats(s);
     server_drain_snaps(s);
     flush_players(s);
+    voice_poll(s);
 }
 
 void server_free_sessions(Server *s) {
     int i;
     for (i = 0; i < MAX_CLIENTS; i++)
         ol_conn_free(&s->players[i].conn);
+    for (i = 0; i < DV_MAX_PEERS; i++)
+        voice_free(&s->voice_peers[i]);
 }
 
 void server_run(Server *s) {
