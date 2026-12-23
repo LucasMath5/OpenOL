@@ -181,8 +181,8 @@ static UBOOL ApplyTravel()
 
 // The voice companion sends only the measured intensity. The relay supplies
 // the player's actual world position and routes this to the enemy authority.
-// The source-level integration uses the UE3 controller hearing event; Outlast's
-// specific behavior trees and hearing response need a rebuilt client playtest.
+// Use Outlast's native hearing path, just like remote hero footsteps. The bot
+// applies its own hearing threshold, alertness and local-player occlusion.
 static void HandleDuoVoiceNoise(AMultiplayerController* Controller, const BYTE* Data, INT Len)
 {
     if (Len != DV_NOISE_SIZE || !GWorld || !GMpConn.bIsHandshaked || GMpConn.bInBaseline ||
@@ -194,14 +194,14 @@ static void HandleDuoVoiceNoise(AMultiplayerController* Controller, const BYTE* 
     const FLOAT Radius = (FLOAT)dv_read16(Data + 7);
     if (Radius <= 0.f || Radius != (FLOAT)dv_radius(Level)) return;
 
-    APawn* Speaker = NULL;
+    AOLHero* Speaker = NULL;
     if (SpeakerID == GMpConn.LocalPlayerID)
         Speaker = GMultiplayerHero;
     else
     {
         const INT Index = Controller->FindRemoteIndex(SpeakerID);
         if (Index >= 0 && Controller->RemotePlayers(Index))
-            Speaker = Controller->RemotePlayers(Index)->DummyPlayer;
+            Speaker = Cast<AOLHero>(Controller->RemotePlayers(Index)->DummyPlayer);
     }
     if (!Speaker || Speaker->Health <= 0 || Speaker->bDeleteMe || Speaker->bPendingDelete) return;
 
@@ -216,15 +216,18 @@ static void HandleDuoVoiceNoise(AMultiplayerController* Controller, const BYTE* 
     for (INT i = 0; i < Controller->CachedEnemies.Num(); ++i)
     {
         AOLEnemyPawn* Enemy = Controller->CachedEnemies(i);
-        if (!Enemy || !Enemy->Bot || Enemy->Health <= 0 || Enemy->bDeleteMe || Enemy->bPendingDelete) continue;
+        if (!Enemy || !Enemy->Bot || Enemy->Bot->Pawn != Enemy || Enemy->Health <= 0 || Enemy->bDeleteMe || Enemy->bPendingDelete) continue;
         FLOAT Sensitivity = 1.f;
         FLOAT Configured;
         if (GConfig->GetFloat(TEXT("OLGame.OLVoiceHearing"), *Enemy->GetClass()->GetName(), Configured, *IniFile))
             Sensitivity = Configured;
         Sensitivity = Clamp(Sensitivity, 0.f, 2.f);
         const FLOAT HearingRange = Radius * Sensitivity;
+        // OLEnemyPawn's default hearing threshold is 2000 uu. Keep the
+        // calibrated radius as the cap, while the native bot can hear less
+        // depending on its own threshold, alertness and occlusion.
         if (HearingRange > 0.f && (Enemy->Location - Position).SizeSquared() <= HearingRange * HearingRange)
-            Enemy->Bot->eventHearNoise((FLOAT)Level * 0.25f, Speaker, NAME_None);
+            Enemy->Bot->HearNoise(Speaker, HearingRange / 2000.f, NAME_None);
     }
 }
 

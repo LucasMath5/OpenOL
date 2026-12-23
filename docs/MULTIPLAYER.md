@@ -25,7 +25,7 @@ The relay treats the latest checkpoint reached from the room's current shared ch
 
 The optional Windows voice companion uses the same private UDP tunnel as the game. Its local microphone calibration determines whisper, normal, loud and shout levels. The relay routes encrypted voice by distance and direction using the two players' world positions. Voice works with the original 2.2.0 game client.
 
-The relay also sends a rate-limited noise event to the current enemy authority. The experimental updated game client dispatches the event through the UE3 controller hearing event for enemies inside the selected radius. It supports per-enemy-class sensitivity in `[OLGame.OLVoiceHearing]` in `OLMultiplayer.ini` (class name as the key, multiplier from 0 to 2, default 1). This client integration requires the original engine source and a game build; enemy responses and the ranges must be validated against Outlast's behavior trees.
+The relay also sends a rate-limited noise event to the current enemy authority. The experimental updated game client calls Outlast's native `AOLBot::HearNoise` for enemies inside the selected radius, following the same path the mod uses for remote hero footsteps. The bot's normal hearing threshold, alertness and local-player occlusion still apply. Per-enemy-class sensitivity is configured in `[OLGame.OLVoiceHearing]` in `OLMultiplayer.ini` (class name as the key, multiplier from 0 to 2, default 1). This client integration requires the original engine source and a game build; enemy responses and ranges still require playtesting.
 
 ## Getting the relay source
 
