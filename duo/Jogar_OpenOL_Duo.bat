@@ -21,9 +21,10 @@ $releaseVersion = '2.2.0'
 $releaseUrl = 'https://github.com/ShyKiss/OpenOL/releases/download/2.2.0/OpenOL.zip'
 $releaseSha256 = '307B3B3834F6EFBBA940440133D1CF19ED68FF2C32E585A6CE95CC407A5C8DA9'
 $expectedFileCount = 194
-$duoVersion = '0.3.0-preview'
+$duoVersion = '0.4.0-preview'
 $duoUrl = 'https://raw.githubusercontent.com/LucasMath5/OpenOL/duo-launcher/duo'
-$relaySha256 = 'A033C95251CA65EFE3448DEFDD6131E82E67003DD4CDA518868FB6F7CAB14F5A'
+$relaySha256 = '162EA5AE43F8F657552D3DCB7581393B0A807F7BCA98AE6A853A015E75352621'
+$voiceSha256 = 'D1D2D8DD670D3F183CD516300BF55D67DEA7BFA57B9C8B519A4D90BC4E94D737'
 $portholeVersion = '4.0.0'
 $portholeUrl = 'https://github.com/SeStudio/porthole/releases/download/v4.0.0/porthole-4.0.0-windows-x86_64.zip'
 $portholeSha256 = 'FA50EED325F46EBBC5DF94A96609153A6EF94A29CE2E1E2FE1D48F033F4C49DA'
@@ -305,7 +306,14 @@ function Get-DuoRelease {
         clientVersion = $releaseVersion
         relayFile = "OpenOL_Relay-duo-v$duoVersion.exe"
         relaySha256 = $relaySha256
+        voiceFile = "OpenOL_Duo_Voice-v$duoVersion.exe"
+        voiceSha256 = $voiceSha256
         previous = @([pscustomobject]@{
+            version = '0.3.0-preview'
+            clientVersion = '2.2.0'
+            relayFile = 'OpenOL_Relay-duo-v0.3.0-preview.exe'
+            relaySha256 = 'A033C95251CA65EFE3448DEFDD6131E82E67003DD4CDA518868FB6F7CAB14F5A'
+        }, [pscustomobject]@{
             version = '0.2.0-preview'
             clientVersion = '2.2.0'
             relayFile = 'OpenOL_Relay-duo-v0.2.0-preview.exe'
@@ -336,6 +344,10 @@ function Get-DuoRelease {
             $entry.relayFile -cne "OpenOL_Relay-duo-v$($entry.version).exe" -or
             $entry.relaySha256 -notmatch '^[a-fA-F0-9]{64}$') {
             throw 'Manifesto de atualizacao do Duo invalido.'
+        }
+        if (($entry.voiceFile -or $entry.voiceSha256) -and
+            ($entry.voiceFile -cne "OpenOL_Duo_Voice-v$($entry.version).exe" -or $entry.voiceSha256 -notmatch '^[a-fA-F0-9]{64}$')) {
+            throw 'Manifesto de voz do Duo invalido.'
         }
     }
     return $remote
@@ -482,6 +494,40 @@ function Get-Relay([object]$Release) {
     return $exe
 }
 
+function Get-DuoVoiceApp([object]$Release) {
+    if (-not $Release.voiceFile) { throw 'Esta versao do relay ainda nao inclui voz.' }
+    $folder = Join-Path $cacheRoot 'Voice'
+    $exe = Join-Path $folder $Release.voiceFile
+    Get-VerifiedFile "$duoUrl/$($Release.voiceFile)" $exe $Release.voiceSha256
+    return $exe
+}
+
+function Get-SteamPersona {
+    $steam = Get-ItemProperty -LiteralPath 'HKCU:\Software\Valve\Steam' -ErrorAction SilentlyContinue
+    if (-not $steam -or -not $steam.SteamPath) { return '' }
+    $file = Join-Path $steam.SteamPath 'config\loginusers.vdf'
+    if (-not (Test-Path -LiteralPath $file -PathType Leaf)) { return '' }
+    $vdf = Get-Content -LiteralPath $file -Raw -ErrorAction SilentlyContinue
+    if (-not $vdf) { return '' }
+    foreach ($entry in [regex]::Matches($vdf, '(?ms)^\s*"\d{17}"\s*\{(.*?)^\s*\}')) {
+        $body = $entry.Groups[1].Value
+        if ($body -match '"MostRecent"\s*"1"') {
+            $name = [regex]::Match($body, '"PersonaName"\s*"([^"\r\n]*)"')
+            if ($name.Success) { return $name.Groups[1].Value }
+        }
+    }
+    return ''
+}
+
+function Start-DuoVoiceApp([object]$Release) {
+    $exe = Get-DuoVoiceApp $Release
+    $savedName = $env:OPENOL_VOICE_NAME
+    try {
+        $env:OPENOL_VOICE_NAME = Get-SteamPersona
+        return Start-Process -FilePath $exe -WorkingDirectory (Split-Path -Parent $exe) -WindowStyle Normal -PassThru
+    } finally { $env:OPENOL_VOICE_NAME = $savedName }
+}
+
 function Test-PortBound {
     $socket = [Net.Sockets.UdpClient]::new()
     try {
@@ -500,8 +546,10 @@ function Assert-PortFree {
 
 function Stop-AbandonedDuoProcesses {
     $managed = @((Join-Path $cacheRoot 'Relay\OpenOL_Relay.exe'), (Join-Path $cacheRoot "Porthole-$portholeVersion\porthole.exe"))
-    foreach ($app in @(Get-Process -Name OpenOL_Relay,porthole -ErrorAction SilentlyContinue)) {
-        if ($app.Path -and $app.Path -in $managed) {
+    $voiceDir = Join-Path $cacheRoot 'Voice'
+    foreach ($app in @(Get-Process -Name OpenOL_Relay,porthole,OpenOL_Duo_Voice* -ErrorAction SilentlyContinue)) {
+        if ($app.Path -and ($app.Path -in $managed -or
+            ((Split-Path -Parent $app.Path) -eq $voiceDir -and (Split-Path -Leaf $app.Path) -like 'OpenOL_Duo_Voice-v*.exe'))) {
             Write-Host 'Encerrando um servico de uma sessao anterior do BAT...'
             if (-not $app.HasExited) { $app.Kill(); $app.WaitForExit() }
         }
@@ -568,8 +616,14 @@ function Invoke-Duo {
     if ($role -eq '3') { Write-Host 'Preparacao concluida.'; return }
     $porthole = Get-Porthole
     $isHost = $role -eq '1'
+    $voiceRelease = if ($isHost) { $release } else { $latest }
+    $wantVoice = $false
+    if ($voiceRelease.voiceFile) {
+        $wantVoice = (Read-Host 'Ativar voz por proximidade? S para ativar, ENTER para jogar sem voz') -eq 'S'
+    }
     $relayProcess = $null
     $tunnel = $null
+    $voiceProcess = $null
     $logs = Join-Path $cacheRoot 'Logs'
     New-Item -ItemType Directory -Path $logs -Force | Out-Null
     $tunnelLog = Join-Path $logs 'porthole.jsonl'
@@ -578,7 +632,11 @@ function Invoke-Duo {
     try {
         if ($isHost) {
             $relay = Get-Relay $release
-            $relayProcess = Start-Process -FilePath $relay -ArgumentList '--ip','127.0.0.1','--port',"$port",'--name','OpenOL-Duo' -WorkingDirectory (Split-Path -Parent $relay) -WindowStyle Hidden -PassThru -RedirectStandardOutput (Join-Path $logs 'relay.log') -RedirectStandardError (Join-Path $logs 'relay.err.log')
+            $savedVoice = $env:OPENOL_DUO_VOICE
+            try {
+                $env:OPENOL_DUO_VOICE = if ($wantVoice) { '1' } else { '0' }
+                $relayProcess = Start-Process -FilePath $relay -ArgumentList '--ip','127.0.0.1','--port',"$port",'--name','OpenOL-Duo' -WorkingDirectory (Split-Path -Parent $relay) -WindowStyle Hidden -PassThru -RedirectStandardOutput (Join-Path $logs 'relay.log') -RedirectStandardError (Join-Path $logs 'relay.err.log')
+            } finally { $env:OPENOL_DUO_VOICE = $savedVoice }
             $until = [DateTime]::UtcNow.AddSeconds(15)
             while (-not $relayProcess.HasExited -and -not (Test-PortBound) -and [DateTime]::UtcNow -lt $until) { Start-Sleep -Milliseconds 500 }
             if ($relayProcess.HasExited -or -not (Test-PortBound)) { throw 'O relay Duo nao abriu a porta UDP 7777.' }
@@ -606,6 +664,13 @@ function Invoke-Duo {
             Write-Host 'Conexao ao anfitriao pronta.' -ForegroundColor Green
         }
         Open-Game
+        if ($wantVoice) {
+            try {
+                $voiceProcess = Start-DuoVoiceApp $voiceRelease
+                Write-Host 'Calibre o microfone na janela de voz. F8 alterna aberto/mudo e F9 e push-to-talk.'
+            } catch { Write-Host "Voz indisponivel: $($_.Exception.Message). A partida pode continuar." -ForegroundColor Yellow }
+            Write-Host 'V reabre a janela de voz se ela fechar.'
+        }
         Write-Host 'Deixe esta janela aberta enquanto joga.'
         Write-Host 'Se fechar o jogo, pressione R aqui para abri-lo de novo. Q encerra o Duo.'
         while (-not $tunnel.HasExited -and (-not $isHost -or -not $relayProcess.HasExited)) {
@@ -613,12 +678,16 @@ function Invoke-Duo {
                 $key = [Console]::ReadKey($true).Key
                 if ($key -eq 'Q') { return }
                 if ($key -eq 'R') { Open-Game }
+                if ($key -eq 'V' -and $wantVoice -and (-not $voiceProcess -or $voiceProcess.HasExited)) {
+                    try { $voiceProcess = Start-DuoVoiceApp $voiceRelease }
+                    catch { Write-Host "Voz indisponivel: $($_.Exception.Message)" -ForegroundColor Yellow }
+                }
             }
             Start-Sleep -Milliseconds 500
         }
         throw "Um dos servicos do Duo foi encerrado. Consulte $logs e abra o BAT novamente."
     } finally {
-        foreach ($process in @($tunnel, $relayProcess)) {
+        foreach ($process in @($voiceProcess, $tunnel, $relayProcess)) {
             if ($process -and -not $process.HasExited) { $process.Kill(); $process.WaitForExit() }
         }
     }
