@@ -21,6 +21,12 @@ The Duo relay retries a world transition when a player connects but does not ack
 
 The relay treats the latest checkpoint reached from the room's current shared checkpoint as the recovery point for all players. A player catching up cannot overwrite it with an older checkpoint. Reconnecting or respawning at another checkpoint redirects only that player to the room's recovery point, leaving their partner in the current world. Ordinary movement within the map continues without forced travel. Checkpoint history lives in the relay while the room is active and is replaced on a world restart or map transition. This works with the original 2.2.0 client.
 
+### Proximity voice (Duo 0.4.0 preview)
+
+The optional Windows voice companion uses the same private UDP tunnel as the game. Its local microphone calibration determines whisper, normal, loud and shout levels. The relay routes encrypted voice by distance and direction using the two players' world positions. Voice works with the original 2.2.0 game client.
+
+The relay also sends a rate-limited noise event to the current enemy authority. The experimental updated game client dispatches the event through the UE3 controller hearing event for enemies inside the selected radius. It supports per-enemy-class sensitivity in `[OLGame.OLVoiceHearing]` in `OLMultiplayer.ini` (class name as the key, multiplier from 0 to 2, default 1). This client integration requires the original engine source and a game build; enemy responses and the ranges must be validated against Outlast's behavior trees.
+
 ## Getting the relay source
 
 The relay is the [OpenOL-Relay](https://github.com/ShyKiss/OpenOL-Relay) repository, included in OpenOL as a git submodule at `Development/Src/Multiplayer/server`. `OLGame.exe` needs it too: the embedded relay (`openol_relay.lib`, step 11 in `build_wine.sh`) is compiled from the same code.
