@@ -14235,6 +14235,8 @@ FVector AOLHero::GetDisturbanceLocation(AOLEnemyPawn* Enemy)
 	if (LocomotionMode == LM_Locker 
 		|| (LocomotionMode == LM_SpecialMove && SpecialMove == SMT_EnterLocker))
 	{
+		// A remote hero can enter a hiding spot before its object is resolved.
+		if (!ActiveLocker || !ActiveLocker->AssociatedDoor) return Location;
 		AOLDoor* Door = ActiveLocker->AssociatedDoor;
 		return Door->GetCenterLocation() + Door->GetStaticDirection() * 120.0f;
 	}
@@ -14242,6 +14244,7 @@ FVector AOLHero::GetDisturbanceLocation(AOLEnemyPawn* Enemy)
 	if (LocomotionMode == LM_Bed
 		|| (LocomotionMode == LM_SpecialMove && SpecialMove == SMT_EnterBed))
 	{
+		if (!ActiveBed) return Location;
 		BYTE BedSide = 0;
 		return Enemy->Bot->GetBestBedDestination(ActiveBed, BedSide, TRUE);
 	}

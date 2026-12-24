@@ -17,5 +17,12 @@
 #include "OLGameSequenceClasses.h"
 #include "OLUtilities.h"
 
+// Voice is positional even when the speaker has no active game sound emitter.
+inline const FName& DuoVoiceNoiseName()
+{
+    static const FName Name(TEXT("OpenOLDuoVoice"));
+    return Name;
+}
+
 // Set by Multiplayer package on load; called when network config changes.
 extern void (*GReloadConfigCallback)();

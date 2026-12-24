@@ -1147,7 +1147,18 @@ void AOLBot::HearNoise(AActor* NoiseMaker, FLOAT Loudness, FName NoiseType)
 		FLOAT Distance;
 		FLOAT Occlusion;
 		UBOOL bGotOcclusion;
-		if (bIsDummy)
+		if (NoiseType == DuoVoiceNoiseName())
+		{
+			// Use the same acoustic path for either player. Voice comes from
+			// the companion, so the game may have no active sound emitter.
+			Distance = (NoiseMaker->Location - EnemyPawn->Location).Size();
+			FCheckResult Hit(1.f);
+			const UBOOL bClear = GWorld->SingleLineCheck(Hit, EnemyPawn,
+				NoiseMaker->Location, EnemyPawn->Location, TRACE_World | TRACE_StopAtAnyHit);
+			Occlusion = bClear ? 0.f : 0.65f;
+			bGotOcclusion = TRUE;
+		}
+		else if (bIsDummy)
 		{
 			Distance    = (NoiseMaker->Location - EnemyPawn->Location).Size();
 			Occlusion   = 0.f;

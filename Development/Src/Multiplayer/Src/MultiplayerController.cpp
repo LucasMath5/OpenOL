@@ -181,18 +181,18 @@ static UBOOL ApplyTravel()
 
 // The voice companion sends only the measured intensity. The relay supplies
 // the player's actual world position and routes this to the enemy authority.
-// Use Outlast's native hearing path, just like remote hero footsteps. The bot
-// applies its own hearing threshold, alertness and local-player occlusion.
+// The bot applies its own hearing threshold, alertness and occlusion.
 static void HandleDuoVoiceNoise(AMultiplayerController* Controller, const BYTE* Data, INT Len)
 {
-    if (Len != DV_NOISE_SIZE || !GWorld || !GMpConn.bIsHandshaked || GMpConn.bInBaseline ||
-        GMpConn.bTravelPending || GMpConn.SimOwnerID != GMpConn.LocalPlayerID || !GMpConn.SyncEnemies ||
+    if (Len != DV_NOISE_SIZE || !GWorld || !GMpConn.bIsConnected || !GMpConn.bIsHandshaked ||
+        !GMpConn.WorldEpoch || GMpConn.bInBaseline || GMpConn.bTravelPending ||
+        !GMpConn.SimOwnerID || GMpConn.SimOwnerID != GMpConn.LocalPlayerID || !GMpConn.SyncEnemies ||
         dv_read16(Data) != GMpConn.WorldEpoch)
         return;
     const INT SpeakerID = (INT)dv_read32(Data + 2);
     const BYTE Level = Data[6];
     const FLOAT Radius = (FLOAT)dv_read16(Data + 7);
-    if (Radius <= 0.f || Radius != (FLOAT)dv_radius(Level)) return;
+    if (SpeakerID <= 0 || Radius <= 0.f || Radius != (FLOAT)dv_radius(Level)) return;
 
     AOLHero* Speaker = NULL;
     if (SpeakerID == GMpConn.LocalPlayerID)
@@ -203,13 +203,15 @@ static void HandleDuoVoiceNoise(AMultiplayerController* Controller, const BYTE* 
         if (Index >= 0 && Controller->RemotePlayers(Index))
             Speaker = Cast<AOLHero>(Controller->RemotePlayers(Index)->DummyPlayer);
     }
-    if (!Speaker || Speaker->Health <= 0 || Speaker->bDeleteMe || Speaker->bPendingDelete) return;
+    if (!Speaker || Speaker->Health <= 0 || Speaker->bIsGhost || Speaker->bDeleteMe || Speaker->bPendingDelete) return;
 
     FVector Position;
     appMemcpy(&Position.X, Data + 9, sizeof(FLOAT));
     appMemcpy(&Position.Y, Data + 13, sizeof(FLOAT));
     appMemcpy(&Position.Z, Data + 17, sizeof(FLOAT));
-    if ((Speaker->Location - Position).SizeSquared() > 600.f * 600.f) return;
+    // Reject stale positions and non-finite coordinates. Use the live hero
+    // for both the range check and the investigation target.
+    if (!((Speaker->Location - Position).SizeSquared() <= 600.f * 600.f)) return;
 
     const FString IniFile = appGameConfigDir() + TEXT("OLMultiplayer.ini");
     Controller->IndexEnemies();
@@ -226,8 +228,8 @@ static void HandleDuoVoiceNoise(AMultiplayerController* Controller, const BYTE* 
         // OLEnemyPawn's default hearing threshold is 2000 uu. Keep the
         // calibrated radius as the cap, while the native bot can hear less
         // depending on its own threshold, alertness and occlusion.
-        if (HearingRange > 0.f && (Enemy->Location - Position).SizeSquared() <= HearingRange * HearingRange)
-            Enemy->Bot->HearNoise(Speaker, HearingRange / 2000.f, NAME_None);
+        if (HearingRange > 0.f && (Enemy->Location - Speaker->Location).SizeSquared() <= HearingRange * HearingRange)
+            Enemy->Bot->HearNoise(Speaker, HearingRange / 2000.f, DuoVoiceNoiseName());
     }
 }
 

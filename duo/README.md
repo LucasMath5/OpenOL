@@ -37,6 +37,16 @@ Na versão 0.4.1-preview, os dois jogadores podem pressionar Enter no BAT para u
 
 O limiar é salvo no perfil local. Se o microfone captar demais o ambiente, subam o limiar de -40 para -35 dBFS. Para captar uma voz mais baixa, reduzam para -45 dBFS. A intensidade é estimada em relação à voz normal. Os alcances iniciais são 2 m (sussurro), 8 m (conversa), 15 m (voz alta) e 25 m (grito). O volume diminui com a distância e o áudio muda de lado de acordo com a posição do parceiro. Usem fones para evitar retorno de áudio pelo microfone.
 
-O chat por proximidade funciona com o cliente oficial OpenOL 2.2.0. O código experimental para os inimigos reagirem à voz está na branch `feature/proximity-voice`; ele depende da compilação do cliente com o código-fonte original do Outlast e de testes da IA. Na instalação atual, a classificação e os eventos de ruído funcionam no relay, mas os inimigos ainda não reagem a eles.
+## Audição dos inimigos
+
+O cliente oficial OpenOL 2.2.0 permite conversar por proximidade. Para os inimigos ouvirem a dupla, é preciso compilar o cliente da branch `feature/enemy-hearing` com o código-fonte completo do Outlast, conforme o [guia de compilação](../docs/BUILD.md). O BAT atual restaura o cliente oficial. Faça o teste em uma instalação separada com o relay Duo 0.4.1-preview.
+
+O relay envia a intensidade e a posição de quem falou ao cliente que controla a IA. Esse papel pode passar de um jogador para o outro. Para testar a troca, usem o cliente compilado nos dois PCs e mantenham a sincronização de inimigos ativa.
+
+O inimigo pode investigar o local de onde veio a voz. Os limites iniciais de distância são os mesmos do chat. A audição e o estado de alerta de cada inimigo influenciam a distância efetiva. Uma parede no trajeto reduz o alcance calculado pela IA em 65%. Esse valor é experimental.
+
+Para comparar as reações, fiquem fora do campo de visão de um inimigo em patrulha e permaneçam parados. Primeiro usem F8 para silenciar os dois microfones. Depois ativem um de cada vez e falem perto do mesmo inimigo. Repitam com uma parede entre vocês e o inimigo, e após uma reconexão. A reação esperada é uma investigação da posição de quem falou.
+
+Para ajustar a sensibilidade de uma classe, use a seção `[OLGame.OLVoiceHearing]` do arquivo `OLMultiplayer.ini` no cliente que controla a IA. O nome da classe é a chave. O padrão é `1.0`, `0.0` desativa a audição da voz e `2.0` dobra o alcance inicial.
 
 Os backups dos arquivos do jogo ficam em `Outlast/OpenOL_Backups`. Os binários, o estado do relay e os logs da sessão ficam em `%LOCALAPPDATA%/OpenOL-Duo`.
