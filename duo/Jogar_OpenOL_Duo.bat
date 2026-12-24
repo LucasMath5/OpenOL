@@ -17,10 +17,10 @@ $releaseVersion = '2.2.0'
 $releaseUrl = 'https://github.com/ShyKiss/OpenOL/releases/download/2.2.0/OpenOL.zip'
 $releaseSha256 = '307B3B3834F6EFBBA940440133D1CF19ED68FF2C32E585A6CE95CC407A5C8DA9'
 $expectedFileCount = 194
-$duoVersion = '0.5.0-preview'
+$duoVersion = '0.6.0-preview'
 $duoUrl = 'https://raw.githubusercontent.com/LucasMath5/OpenOL/duo-launcher/duo'
-$relaySha256 = '67F59070A6D4065C7AB1BEB265A49995AB6D2D73816BC7794FBD3E832C66EF58'
-$voiceSha256 = '2D781EA6A4B9F8861A3E0D19CBB8CFE47E1A340FF172B95ABD29930CB84F7122'
+$relaySha256 = '8A934484C95E013849F336B37DF7CC4E8EFD9B7CA691C650F745E615E4A04C71'
+$voiceSha256 = 'FE37F87902C2B55F2C7669BEAC4368A5F137725BD03FEFDE22AAA242737CED49'
 $portholeVersion = '4.0.0'
 $portholeUrl = 'https://github.com/SeStudio/porthole/releases/download/v4.0.0/porthole-4.0.0-windows-x86_64.zip'
 $portholeSha256 = 'FA50EED325F46EBBC5DF94A96609153A6EF94A29CE2E1E2FE1D48F033F4C49DA'
@@ -345,12 +345,19 @@ function Get-DuoRelease {
         voiceFile = "OpenOL_Duo_Voice-v$duoVersion.exe"
         voiceSha256 = $voiceSha256
         previous = @([pscustomobject]@{
+            version = '0.5.0-preview'
+            clientVersion = '2.2.0'
+            relayFile = 'OpenOL_Relay-duo-v0.5.0-preview.exe'
+            relaySha256 = '67F59070A6D4065C7AB1BEB265A49995AB6D2D73816BC7794FBD3E832C66EF58'
+            voiceFile = 'OpenOL_Duo_Voice-v0.5.0-preview.exe'
+            voiceSha256 = '2D781EA6A4B9F8861A3E0D19CBB8CFE47E1A340FF172B95ABD29930CB84F7122'
+        }, [pscustomobject]@{
             version = '0.4.1-preview'
             clientVersion = '2.2.0'
             relayFile = 'OpenOL_Relay-duo-v0.4.1-preview.exe'
             relaySha256 = '162EA5AE43F8F657552D3DCB7581393B0A807F7BCA98AE6A853A015E75352621'
             voiceFile = 'OpenOL_Duo_Voice-v0.4.1-preview.exe'
-            voiceSha256 = $voiceSha256
+            voiceSha256 = '2D781EA6A4B9F8861A3E0D19CBB8CFE47E1A340FF172B95ABD29930CB84F7122'
         }, [pscustomobject]@{
             version = '0.4.0-preview'
             clientVersion = '2.2.0'
@@ -386,6 +393,11 @@ function Get-DuoRelease {
     }
     if ($remote.clientVersion -ne $releaseVersion) {
         throw 'Nova versao com outro cliente OpenOL. Baixe o BAT atualizado da pagina do GitHub.'
+    }
+    # A cached older manifest must not hide features shipped with this BAT.
+    if ($remote.version -match '^\d+\.\d+\.\d+(?:-preview)?$' -and
+        [version]($remote.version -replace '-preview$', '') -lt [version]($duoVersion -replace '-preview$', '')) {
+        return $manifest
     }
     $entries = @($remote) + @($remote.previous | Where-Object { $_ })
     foreach ($entry in $entries) {
@@ -718,6 +730,8 @@ function Get-DuoPanel([string]$Prefix, [string]$Command) {
 }
 
 function Get-PanelView([string[]]$Lines) {
+    $epoch = 0
+    $saved = [Collections.Generic.List[object]]::new()
     $players = @()
     $roomMap = '-'
     $checkpoint = '-'
@@ -728,7 +742,11 @@ function Get-PanelView([string[]]$Lines) {
         if ($line -match '^Mapa da sala: (.*) \| Checkpoint compartilhado: (.*)$') {
             $roomMap = $Matches[1]
             $checkpoint = $Matches[2]
-        } elseif ($line -match '^Reunir dupla: (.+)$') {
+        } elseif ($line -match '^Epoca: (\d+)$') {
+            $epoch = [int]$Matches[1]
+        } elseif ($line -match '^Salvo: (\d+) \| ([A-Za-z0-9_-]+) \| ([A-Za-z0-9_-]+)$') {
+            $saved.Add([pscustomobject]@{Id=[int]$Matches[1]; Map=$Matches[2]; Name=$Matches[3]})
+        } elseif ($line -match '^(?:Reunir dupla|Carregar): (.+)$') {
             $message = $Matches[1]
         } elseif ($line -match '^(.*) \(#(\d+)\) \| (.+) \| Voz: (.+)$') {
             $player = [pscustomobject]@{
@@ -748,13 +766,37 @@ function Get-PanelView([string[]]$Lines) {
             $notice = $line
         }
     }
-    return [pscustomobject]@{Players=$players; Map=$roomMap; Checkpoint=$checkpoint; Message=$message; Notice=$notice}
+    return [pscustomobject]@{Epoch=$epoch; Saved=$saved.ToArray(); Players=$players; Map=$roomMap; Checkpoint=$checkpoint; Message=$message; Notice=$notice}
 }
 
 function Update-DuoPanel([string]$Prefix, [string]$Command) {
     $view = Get-PanelView @(Get-DuoPanel $Prefix $Command)
     $duo.Panel = $view
-    if ($Command -eq 'J') {
+    if ($Command -like 'L *') {
+        $duo.Result = $view.Message
+        $duo.LoadingCheckpoint = $null
+        if ($view.Message -like 'Carregando checkpoint*') {
+            $duo.LoadingCheckpoint = [pscustomobject]@{
+                Ids = @($view.Players.Id); Map = $view.Map; Name = $view.Checkpoint; Epoch = $view.Epoch
+            }
+            $duo.Result = "Carregando $($view.Checkpoint)…"
+        }
+    } elseif ($duo.LoadingCheckpoint) {
+        $load = $duo.LoadingCheckpoint
+        $confirmed = @($view.Players | Where-Object {
+            $_.Id -in $load.Ids -and $_.State -eq 'no checkpoint da sala' -and
+            $_.Checkpoint -eq $load.Name -and $_.Map -eq $load.Map
+        })
+        if ($view.Epoch -ne $load.Epoch) { $duo.Result = 'A sala mudou de mapa durante o carregamento.' }
+        elseif (@($view.Players | Where-Object Id -in $load.Ids).Count -lt $load.Ids.Count) {
+            $duo.Result = 'Um jogador saiu durante o carregamento.'
+        } elseif ($confirmed.Count -eq $load.Ids.Count) {
+            $duo.Result = "Checkpoint confirmado por $($confirmed.Name -join ' e ')."
+        } elseif ($view.Players.State -contains 'sem confirmacao') {
+            $duo.Result = 'O jogo não confirmou o carregamento. Confira o mapa dos jogadores.'
+        } else { return }
+        $duo.LoadingCheckpoint = $null
+    } elseif ($Command -eq 'J') {
         $duo.Result = $view.Message
         $duo.Target = $null
         if ($view.Message -like 'Pedido enviado*' -or $view.Message -like 'Ja existe*') {
@@ -810,6 +852,8 @@ function Invoke-Duo([object]$Action) {
     $duo.Panel = $null
     $duo.Result = ''
     $duo.Target = $null
+    $duo.LoadingCheckpoint = $null
+    $duo.HasMixer = $wantVoice -and [version]($voiceRelease.version -replace '-preview$', '') -ge [version]'0.6.0'
     $duo.VoiceState = if ($wantVoice) { 'Iniciando…' } else { 'Desligada' }
     $tunnel = $null
     $tunnelStreams = $null
@@ -882,9 +926,10 @@ function Invoke-Duo([object]$Action) {
                     $duo.VoiceState = 'Janela de voz aberta'
                 } catch { $duo.VoiceState = $_.Exception.Message }
             }
-            if ($panelPrefix -and ($command -eq 'J' -or [DateTime]::UtcNow -ge $nextPanel)) {
+            $panelCommand = $command -eq 'J' -or $command -like 'L *'
+            if ($panelPrefix -and ($panelCommand -or [DateTime]::UtcNow -ge $nextPanel)) {
                 try {
-                    $request = if ($command -eq 'J') { 'J' } else { 'P' }
+                    $request = if ($panelCommand) { $command } else { 'P' }
                     Update-DuoPanel $panelPrefix $request
                     $duo.PanelError = ''
                 } catch {
@@ -1037,6 +1082,7 @@ function Show-DuoSession {
     $ui.CodeLabel.Text = if ($hostMode) { 'Código para seu amigo' } else { 'Código do anfitrião' }
     $ui.CopyCode.Visibility = if ($hostMode) { 'Visible' } else { 'Collapsed' }
     $ui.HostPanel.Visibility = if ($state.HasPanel) { 'Visible' } else { 'Collapsed' }
+    $ui.Mixer.Visibility = if ($state.HasMixer) { 'Visible' } else { 'Collapsed' }
     $ui.VoiceButton.Visibility = if ($state.VoiceState -eq 'Desligada') { 'Collapsed' } else { 'Visible' }
     $ui.VoiceButton.IsEnabled = $state.VoiceState -notin @('Janela de voz aberta','Iniciando…')
     $connection = if ($hostMode) { 'Sala PUBLIC' } else { 'Conectado ao anfitrião' }
@@ -1051,11 +1097,59 @@ function Show-DuoSession {
     } else { 'Aguardando o primeiro checkpoint compartilhado' }
     Show-Player 'First' $players[0]
     Show-Player 'Second' $players[1]
-    $ui.Reunite.IsEnabled = $players.Count -eq 2 -and $panel.Checkpoint -ne '-' -and -not $state.Stop -and -not $state.Target
+    $canTravel = -not $state.Stop -and -not $state.Target -and -not $state.LoadingCheckpoint
+    $ui.Reunite.IsEnabled = $players.Count -eq 2 -and $panel.Checkpoint -ne '-' -and $canTravel
+    $ui.Checkpoints.Visibility = if ($panel.Epoch) { 'Visible' } else { 'Collapsed' }
+    $ui.CheckpointList.Visibility = if ($panel.Saved.Count) { 'Visible' } else { 'Collapsed' }
+    $ui.NoCheckpoints.Visibility = if ($panel.Saved.Count) { 'Collapsed' } else { 'Visible' }
+    if ($panel -and $ui.CheckpointList.Items.Count -ne $panel.Saved.Count) {
+        $selected = $ui.CheckpointList.SelectedIndex
+        $ui.CheckpointList.Items.Clear()
+        foreach ($entry in $panel.Saved) {
+            [void]$ui.CheckpointList.Items.Add("$($entry.Name)  ·  $($entry.Map)")
+        }
+        if ($panel.Saved.Count) {
+            $ui.CheckpointList.SelectedIndex = if ($selected -ge 0 -and $selected -lt $panel.Saved.Count) {
+                $selected
+            } else { $panel.Saved.Count - 1 }
+        }
+    }
+    $ready = $players.Count -gt 0 -and -not ($players.State -match '^(aguardando|sem confirmacao)')
+    $ui.LoadCheckpoint.IsEnabled = $canTravel -and $ready -and $ui.CheckpointList.SelectedIndex -ge 0
     $ui.ReunionStatus.Text = if ($state.PanelError) { $state.PanelError }
-        elseif ($state.Result) { $state.Result -replace 'Ja existe','Já existe' -replace 'nao','não' }
+        elseif ($state.Result) { $state.Result -replace 'Ja existe','Já existe' -replace 'nao','não' -replace 'confirmacao','confirmação' -replace 'ja e','já é' -replace 'para tras','para trás' -replace 'Conexao','Conexão' }
         elseif ($players.Count -lt 2) { 'Aguardando os dois jogadores no Multiplayer.' }
         else { 'O Duo pede ao jogador atrasado que carregue o checkpoint compartilhado.' }
+}
+
+function Initialize-VoiceMix {
+    $state.MixPath = Join-Path $cacheRoot 'Voice\voice-mix.txt'
+    $values = '100 100'
+    if ([IO.File]::Exists($state.MixPath)) {
+        try { $values = [IO.File]::ReadAllText($state.MixPath).Trim() } catch {}
+    }
+    if ($values -match '^(\d{1,3}) (\d{1,3})$' -and [int]$Matches[1] -le 200 -and [int]$Matches[2] -le 200) {
+        $ui.InputGain.Value = [int]$Matches[1]
+        $ui.OutputGain.Value = [int]$Matches[2]
+    }
+    $state.LastMix = "$([int]$ui.InputGain.Value) $([int]$ui.OutputGain.Value)"
+}
+
+function Set-VoiceMix {
+    $mic = [int]$ui.InputGain.Value
+    $speakers = [int]$ui.OutputGain.Value
+    $ui.InputLabel.Text = "Microfone · $mic%"
+    $ui.OutputLabel.Text = "Voz do parceiro · $speakers%"
+    $value = "$mic $speakers"
+    if ($value -eq $state.LastMix) { return }
+    try {
+        [void][IO.Directory]::CreateDirectory((Split-Path -Parent $state.MixPath))
+        [IO.File]::WriteAllText($state.MixPath, $value, [Text.Encoding]::ASCII)
+        $state.LastMix = $value
+        $ui.MixWarning.Text = ''
+    } catch {
+        $ui.MixWarning.Text = 'Aguardando acesso às configurações de volume…'
+    }
 }
 
 function Show-DuoWindow {
@@ -1063,7 +1157,7 @@ function Show-DuoWindow {
     $layout = @'
 <Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-        Title="OpenOL Duo" Width="860" Height="706" MinWidth="650" MinHeight="500"
+        Title="OpenOL Duo" Width="860" Height="842" MinWidth="650" MinHeight="500"
         WindowStartupLocation="CenterScreen" Background="#101416" Foreground="#F0F3F2"
         FontFamily="Segoe UI" FontSize="15" UseLayoutRounding="True">
   <Window.Resources>
@@ -1271,10 +1365,32 @@ function Show-DuoWindow {
               </StackPanel>
             </Border>
           </UniformGrid>
+          <DockPanel x:Name="Checkpoints" Margin="0,16,0,0" Visibility="Collapsed">
+            <Button x:Name="LoadCheckpoint" DockPanel.Dock="Right" Content="Carregar checkpoint" Margin="12,0,0,0"/>
+            <Grid>
+              <TextBlock x:Name="NoCheckpoints" Style="{StaticResource Hint}" Text="Os checkpoints aparecem aqui quando a dupla os alcança."/>
+              <ComboBox x:Name="CheckpointList" Height="42" ToolTip="Checkpoints alcançados neste PC"/>
+            </Grid>
+          </DockPanel>
           <DockPanel Margin="0,16,0,0">
             <Button x:Name="Reunite" DockPanel.Dock="Right" Content="Reunir dupla" Style="{StaticResource Main}" Margin="12,0,0,0"/>
             <TextBlock x:Name="ReunionStatus" Style="{StaticResource Hint}"/>
           </DockPanel>
+        </StackPanel>
+        <StackPanel x:Name="Mixer" Visibility="Collapsed" Margin="0,16,0,0">
+          <UniformGrid Columns="2">
+            <StackPanel Margin="0,0,14,0">
+              <TextBlock x:Name="InputLabel" FontWeight="SemiBold"/>
+              <Slider x:Name="InputGain" Minimum="0" Maximum="200" Value="100" TickFrequency="5" IsSnapToTickEnabled="True"
+                      Margin="0,8,0,0" ToolTip="Ganho do microfone enviado ao parceiro. 0% silencia a entrada."/>
+            </StackPanel>
+            <StackPanel Margin="14,0,0,0">
+              <TextBlock x:Name="OutputLabel" FontWeight="SemiBold"/>
+              <Slider x:Name="OutputGain" Minimum="0" Maximum="200" Value="100" TickFrequency="5" IsSnapToTickEnabled="True"
+                      Margin="0,8,0,0" ToolTip="Volume da voz recebida. 0% silencia a saída."/>
+            </StackPanel>
+          </UniformGrid>
+          <TextBlock x:Name="MixWarning" Foreground="#FFAC98"/>
         </StackPanel>
         <TextBlock x:Name="LocalState" Margin="0,18,0,0" Style="{StaticResource Hint}"/>
         <DockPanel Margin="0,18,0,0">
@@ -1302,6 +1418,8 @@ function Show-DuoWindow {
         Phase='Loading'; Closing=$false; Stop=$false; Failed=$false
         Status='Procurando o Outlast na Steam…'; Action=$null; Commands=$null
     })
+    $window.Height = [Math]::Min($window.Height, [Windows.SystemParameters]::WorkArea.Height - 24)
+    Initialize-VoiceMix
     $worker = [PowerShell]::Create()
     $scriptText = [IO.File]::ReadAllText($env:OPENOL_INSTALLER_SELF)
     $source = ([regex]'(?m)^# === OPENOL_POWERSHELL ===\r?$').Split($scriptText,2)[1]
@@ -1319,6 +1437,18 @@ function Show-DuoWindow {
     $ui.CopyCode.Add_Click({
         try { [Windows.Clipboard]::SetText($state.HostCode); $ui.CopyCode.Content = 'Copiado!' }
         catch { $ui.CopyCode.Content = 'Tentar copiar' }
+    })
+    $ui.LoadCheckpoint.Add_Click({
+        $panel = $state.Panel
+        $selection = $ui.CheckpointList.SelectedIndex
+        if (-not $panel -or $selection -lt 0 -or $selection -ge $panel.Saved.Count) { return }
+        $entry = $panel.Saved[$selection]
+        $question = "Carregar $($entry.Name) para todos os jogadores conectados? O progresso após esse ponto pode ser perdido."
+        $answer = [Windows.MessageBox]::Show($window, $question, 'Carregar checkpoint', 'YesNo', 'Question', 'No')
+        if ($answer -eq 'Yes') {
+            $state.Result = 'Enviando o pedido de carregamento…'
+            $state.Commands.Enqueue("L $($panel.Epoch) $($entry.Id)")
+        }
     })
     $ui.Reunite.Add_Click({
         $state.Result = 'Enviando o pedido ao relay…'
@@ -1361,8 +1491,14 @@ function Show-DuoWindow {
         $ui.CopyError.Visibility = if ($state.Failed) { 'Visible' } else { 'Collapsed' }
         if (-not $state.Failed) { $ui.CopyError.Content = 'Copiar erro' }
         $ui.Status.Foreground = if ($state.Failed) { '#FFAC98' } else { '#A5D8BF' }
-        if ($state.Phase -eq 'Playing') { Show-DuoSession }
-        else { $ui.CopyCode.Content = 'Copiar código' }
+        if ($state.Phase -eq 'Playing') {
+            if ($state.HasMixer) { Set-VoiceMix }
+            Show-DuoSession
+        }
+        else {
+            $ui.CopyCode.Content = 'Copiar código'
+            if ($ui.CheckpointList.Items.Count) { $ui.CheckpointList.Items.Clear() }
+        }
     })
     try {
         $timer.Start()

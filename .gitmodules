@@ -1,4 +1,4 @@
 [submodule "Development/Src/Multiplayer/server"]
 	path = Development/Src/Multiplayer/server
 	url = https://github.com/LucasMath5/OpenOL.git
-	branch = relay/feature-duo-panel
+	branch = relay/feature-checkpoint-library

@@ -16,13 +16,14 @@ Se aparecer o aviso de sala restrita a convidados, o anfitrião precisa encerrar
 
 | Versão | Melhoria |
 |---|---|
+| 0.6.0-preview | Ganho do microfone, volume da voz recebida e carregamento de checkpoints registrados pelo anfitrião. |
 | 0.5.0-preview | Painel de conexão ao vivo e reunião manual no checkpoint compartilhado. |
 | 0.4.1-preview | Voz automática por sensibilidade, calibração em duas etapas e limiar manual. |
 | 0.4.0-preview | Voz por proximidade, áudio direcional, microfone calibrado e eventos de ruído para a IA. |
 | 0.3.0-preview | Checkpoint compartilhado. Quem morrer ou reconectar retorna ao último checkpoint válido da dupla. O jogador que continua vivo permanece na partida. |
 | 0.2.0-preview | Tentativas automáticas de ressincronização após uma reconexão. |
 
-O checkpoint compartilhado fica na memória do relay enquanto a sala está ativa. Um jogador que ainda está alcançando o checkpoint atual não pode fazer o progresso da dupla voltar a um ponto anterior. A detecção de mundos divergentes durante uma conexão silenciosa exige o cliente compilado a partir da branch `feature/automatic-resync`.
+O checkpoint ativo fica na memória do relay enquanto a sala está aberta. A partir da versão 0.6.0, o Duo mantém também uma lista local de checkpoints visitados. Um jogador que ainda está alcançando o checkpoint atual não pode fazer o progresso da dupla voltar a um ponto anterior. A detecção de mundos divergentes durante uma conexão silenciosa exige o cliente compilado a partir da branch `feature/automatic-resync`.
 
 O BAT consulta `release.json` ao iniciar, baixa a versão mais recente e verifica o SHA-256. Para voltar a uma versão anterior, escolha-a em **Versão do relay** na aba **Criar partida**. O painel de conexão está disponível a partir do relay 0.5.0.
 
@@ -36,7 +37,15 @@ Clique em **Reunir dupla** quando os dois jogadores estiverem conectados e houve
 
 O cliente 2.2.0 informa o mapa ao entrar ou chegar a um checkpoint. Se os dois já confirmaram o mesmo checkpoint e o jogo não comunicou uma mudança de mapa, o painel pode mostrar os dois no mesmo lugar mesmo que estejam separados. Nesse caso, a reunião manual não força um novo carregamento.
 
+## Carregar checkpoint
+
+Com o relay 0.6.0, o anfitrião pode escolher um ponto que o Duo já registrou neste PC. Depois que os jogadores entrarem pelo Multiplayer, escolha o destino na lista, clique em **Carregar checkpoint** e confirme. A ordem vai para todos os jogadores conectados, inclusive o anfitrião. O painel acompanha a confirmação de cada um. Voltar a um ponto anterior pode descartar o progresso posterior.
+
+O Duo registra os pontos a partir da primeira partida com a versão 0.6.0. A lista fica em `%LOCALAPPDATA%/OpenOL-Duo/Relay/duo-checkpoints.txt` e continua disponível na próxima sessão. Para trazer um parceiro atrasado ao checkpoint atual, use **Reunir dupla**.
+
 ## Voz por proximidade
+
+Na janela da partida, os dois jogadores podem ajustar **Microfone** (ganho da fala enviada) e **Voz do parceiro** (volume ouvido) de 0% a 200%. O padrão é 100%. O valor 0% silencia apenas aquele canal. Os ajustes ficam em `%LOCALAPPDATA%/OpenOL-Duo/Voice/voice-mix.txt` e não alteram a calibração, o limiar de ativação ou o alcance da voz.
 
 A opção **Ativar voz por proximidade** vem marcada. Na primeira execução, confirmem o nome exibido no OpenOL e façam a calibração em duas etapas. Fiquem em silêncio por 5 segundos e falem normalmente por 4 segundos. As medidas são reaproveitadas no mesmo microfone. O áudio da calibração fica apenas na memória local.
 
