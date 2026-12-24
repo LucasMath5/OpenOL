@@ -5,9 +5,21 @@
 #define CHECK(c) do { if (!(c)) { fprintf(stderr, "FAIL %d: %s\n", __LINE__, #c); exit(1); } } while (0)
 
 static void calibration_and_spatial(void) {
-    DvCalibration c = {-65.f, -36.f, -22.f, -8.f};
+    DvCalibration c = {-65.f, -22.f, 0.f};
     CHECK(dv_calibration_valid(&c));
-    CHECK(!dv_calibration_valid(&(DvCalibration){-40.f, -37.f, -35.f, -34.f}));
+    CHECK(!dv_calibration_valid(&(DvCalibration){-40.f, -35.f, 0.f}));
+    CHECK(dv_threshold(&c) == -40.f);
+    CHECK(dv_classify(&c, -40.1f) == 0 && dv_classify(&c, -40.f) == 1);
+    DvCalibration noisy = {-35.f, -25.f, 0.f};
+    CHECK(dv_threshold(&noisy) == -29.f);
+    CHECK(dv_classify(&noisy, -35.f) == 0 && dv_classify(&noisy, -25.f) == 2);
+    c.manual = -30.f;
+    CHECK(dv_classify(&c, -36.f) == 0 && dv_classify(&c, -30.f) == 1);
+    c.manual = -50.f;
+    CHECK(dv_classify(&c, -45.f) == 1 && dv_classify(&c, -22.f) == 2);
+    c.manual = -91.f;
+    CHECK(!dv_calibration_valid(&c));
+    c.manual = 0.f;
     CHECK(dv_classify(&c, -65.f) == 0 && dv_classify(&c, -36.f) == 1);
     CHECK(dv_classify(&c, -22.f) == 2 && dv_classify(&c, -13.f) == 3 && dv_classify(&c, -8.f) == 4);
     int16_t frame[DV_SAMPLES];

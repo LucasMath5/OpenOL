@@ -13,6 +13,7 @@
 #include <cstring>
 #include <fstream>
 #include <iostream>
+#include <sstream>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -351,22 +352,55 @@ public:
 
 struct Profile { std::string device, nick; DvCalibration calibration{}; };
 static bool load_profile(Profile &p) {
-    std::ifstream file("voice-profile.txt");
+    std::ifstream file("voice-profile-v2.txt");
+    if (!file) file.open("voice-profile.txt");
     std::string version;
-    if (!std::getline(file, version) || version != "OpenOLVoice 1" || !std::getline(file, p.device) ||
+    if (!std::getline(file, version) || !std::getline(file, p.device) ||
         !std::getline(file, p.nick)) return false;
-    file >> p.calibration.ambient >> p.calibration.whisper >> p.calibration.normal >> p.calibration.shout;
+    auto &c = p.calibration;
+    if (version == "OpenOLVoice 1") {
+        float whisper, shout;
+        file >> c.ambient >> whisper >> c.normal >> shout;
+        c.manual = 0.f;
+    } else if (version == "OpenOLVoice 2") {
+        file >> c.ambient >> c.normal >> c.manual;
+    } else return false;
     p.nick = clean_name(p.nick);
     return file && !p.nick.empty() && dv_calibration_valid(&p.calibration);
 }
 
 static void save_profile(const Profile &p) {
     std::ofstream file("voice-profile.tmp", std::ios::trunc);
-    file << "OpenOLVoice 1\n" << p.device << '\n' << p.nick << '\n' << p.calibration.ambient << ' '
-         << p.calibration.whisper << ' ' << p.calibration.normal << ' ' << p.calibration.shout << '\n';
+    file << "OpenOLVoice 2\n" << p.device << '\n' << p.nick << '\n' << p.calibration.ambient << ' '
+         << p.calibration.normal << ' ' << p.calibration.manual << '\n';
     file.close();
-    if (!file || !MoveFileExA("voice-profile.tmp", "voice-profile.txt", MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH))
+    if (!file || !MoveFileExA("voice-profile.tmp", "voice-profile-v2.txt", MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH))
         std::cout << "Nao foi possivel salvar a calibracao.\n";
+}
+
+static void show_threshold(const DvCalibration &c) {
+    std::cout << "Limiar " << (c.manual == 0.f ? "automatico" : "manual") << ": "
+              << dv_threshold(&c) << " dBFS | ambiente: " << c.ambient << " | voz: " << c.normal << '\n';
+}
+
+static void change_threshold(Profile &profile) {
+    show_threshold(profile.calibration);
+    std::cout << "Digite o limiar de -90 a -1 dBFS (ex.: -40), A para automatico ou ENTER para manter: ";
+    std::string value;
+    if (!std::getline(std::cin, value) || value.empty()) return;
+    float threshold = 0.f;
+    if (value != "a" && value != "A") {
+        std::replace(value.begin(), value.end(), ',', '.');
+        std::istringstream number(value);
+        char extra;
+        if (!(number >> threshold) || (number >> extra) || !(threshold >= -90.f && threshold <= -1.f)) {
+            std::cout << "Valor invalido. Use um numero entre -90 e -1 dBFS.\n";
+            return;
+        }
+    }
+    profile.calibration.manual = threshold;
+    save_profile(profile);
+    show_threshold(profile.calibration);
 }
 
 static std::string ask_name(const std::string &suggested) {
@@ -410,13 +444,11 @@ static bool calibrate(Capture &input, Profile &profile) {
         std::cout << "\nCalibracao local. Nenhum audio e enviado durante esta etapa.\n";
         try {
             DvCalibration c{};
-            c.ambient = measure(input, "1/4 - Fique em silencio, deixando o ruido ambiente normal.", 5, 0.90f);
-            c.whisper = measure(input, "2/4 - Sussurre como se estivesse escondido.", 4, 0.80f);
-            c.normal = measure(input, "3/4 - Fale normalmente.", 4, 0.80f);
-            c.shout = measure(input, "4/4 - Fale bem alto, como em um susto, sem forcar a voz.", 4, 0.80f);
-            std::cout << "Niveis dBFS: ambiente " << c.ambient << ", sussurro " << c.whisper
-                      << ", normal " << c.normal << ", alta " << c.shout << ".\n";
+            c.ambient = measure(input, "1/2 - Fique em silencio para medir o ambiente.", 5, 0.90f);
+            c.normal = measure(input, "2/2 - Fale normalmente, como durante a partida.", 4, 0.80f);
+            std::cout << "Niveis dBFS: ambiente " << c.ambient << ", voz " << c.normal << ".\n";
             if (dv_calibration_valid(&c)) {
+                if (profile.device == input.device()) c.manual = profile.calibration.manual;
                 profile.calibration = c;
                 profile.device = input.device();
                 save_profile(profile);
@@ -446,9 +478,9 @@ int main(int argc, char **argv) {
     }
     SetConsoleTitleA("OpenOL Duo - Voz por proximidade");
     std::cout << "OpenOL Duo | voz por proximidade\n"
-              << "F8: alterna microfone aberto/mudo | F9: segure para falar\n"
-              << "Nesta janela: C recalibra, N altera nome, Q fecha a voz.\n"
-              << "O microfone inicia mudo. Use fones para evitar retorno.\n";
+              << "Ativacao automatica por volume. F8 alterna entre mudo e ativo.\n"
+              << "Nesta janela: T ajusta o limiar, C recalibra, N altera nome, Q fecha a voz.\n"
+              << "Use fones para evitar retorno.\n";
     try {
         Capture input;
         Playback output;
@@ -467,8 +499,9 @@ int main(int argc, char **argv) {
         VoiceClient voice(jitter);
         if (!voice.open()) throw std::runtime_error("Nao foi possivel abrir a conexao local de voz.");
         voice.set_name(profile.nick);
-        std::cout << "Aguardando relay e seu jogador no Outlast. F8 para ativar ou segure F9.\n";
-        bool open_mic = false, f8_before = false;
+        show_threshold(profile.calibration);
+        std::cout << "Voz ativa. Aguardando relay e seu jogador no Outlast.\n";
+        bool muted = false, f8_before = false;
         DvGate gate{};
         DvFilter filter{};
         uint16_t sequence = 0;
@@ -477,17 +510,22 @@ int main(int argc, char **argv) {
         while (true) {
             bool f8 = (GetAsyncKeyState(VK_F8) & 0x8000) != 0;
             if (f8 && !f8_before) {
-                open_mic = !open_mic;
-                std::cout << (open_mic ? "MICROFONE ABERTO - F8 para mutar\n" : "MICROFONE MUDO - segure F9 para falar\n");
+                muted = !muted;
+                input.discard();
+                gate = {};
+                filter = {};
+                std::cout << (muted ? "MICROFONE MUDO\n" : "VOZ AUTOMATICA ATIVA\n");
             }
             f8_before = f8;
             if (_kbhit()) {
                 int key = _getch();
                 if (key == 'q' || key == 'Q') break;
-                if (key == 'c' || key == 'C' || key == 'n' || key == 'N') {
-                    open_mic = false;
-                    if (key == 'c' || key == 'C') {
+                if (key == 'c' || key == 'C' || key == 'n' || key == 'N' || key == 't' || key == 'T') {
+                    if (key == 't' || key == 'T') {
+                        change_threshold(profile);
+                    } else if (key == 'c' || key == 'C') {
                         if (!calibrate(input, profile)) break;
+                        show_threshold(profile.calibration);
                     } else {
                         profile.nick = ask_name(profile.nick);
                         save_profile(profile);
@@ -496,24 +534,24 @@ int main(int argc, char **argv) {
                     input.discard();
                     gate = {};
                     filter = {};
-                    std::cout << "MICROFONE MUDO.\n";
+                    std::cout << (muted ? "MICROFONE MUDO\n" : "VOZ AUTOMATICA ATIVA\n");
                 }
             }
-            bool transmit = open_mic || (GetAsyncKeyState(VK_F9) & 0x8000) != 0;
             Frame frame{};
             if (input.read(frame)) {
                 ++sequence;
                 dv_filter_frame(&filter, frame.data());
-                if (transmit) {
-                    unsigned level = dv_gate(&gate, dv_classify(&profile.calibration, dv_dbfs(frame.data())));
+                if (!muted) {
+                    const float db = dv_dbfs(frame.data());
+                    unsigned level = dv_gate(&gate, dv_classify(&profile.calibration, db));
                     if (level) voice.frame(frame, sequence, level);
                     if (level != displayed_level && seconds() >= next_display) {
                         static const char *labels[] = {"silencio", "sussurro", "normal", "voz alta", "grito"};
-                        std::cout << "Ruido: " << labels[level] << " | alcance: " << dv_radius(level) / 100.f << " m\n";
+                        std::cout << "Ruido: " << labels[level] << " (" << (int)db << " dBFS) | alcance: " << dv_radius(level) / 100.f << " m\n";
                         displayed_level = level;
                         next_display = seconds() + 0.75;
                     }
-                } else gate = {};
+                }
             }
             voice.update(seconds());
             Sleep(2);

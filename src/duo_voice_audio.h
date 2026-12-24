@@ -4,7 +4,8 @@
 #include "duo_voice.h"
 
 typedef struct {
-    float ambient, whisper, normal, shout;  /* measured dBFS */
+    float ambient, normal;  /* measured dBFS */
+    float manual;           /* 0 = automatic, otherwise -90 to -1 dBFS */
 } DvCalibration;
 
 typedef struct { float previous_input, previous_output; } DvFilter;
@@ -33,19 +34,23 @@ static inline float dv_dbfs(const int16_t *samples) {
 }
 
 static inline int dv_calibration_valid(const DvCalibration *c) {
-    return c->ambient >= -100.0f && c->shout < 0.0f &&
-           c->whisper >= c->ambient + 6.0f && c->normal >= c->whisper + 3.0f &&
-           c->shout >= c->normal + 3.0f;
+    return c->ambient >= -100.0f && c->normal >= -87.0f && c->normal < 0.0f && c->normal >= c->ambient + 6.0f &&
+           (c->manual == 0.0f || (c->manual >= -90.0f && c->manual <= -1.0f));
+}
+
+static inline float dv_threshold(const DvCalibration *c) {
+    if (c->manual != 0.0f) return c->manual;
+    /* Leave room for quiet speech, even with a very quiet microphone. */
+    float threshold = fmaxf(c->ambient + 6.0f, c->normal - 18.0f);
+    return fmaxf(-90.0f, fminf(threshold, c->normal - 3.0f));
 }
 
 static inline unsigned dv_classify(const DvCalibration *c, float db) {
-    float threshold = c->ambient + 5.0f;
-    float near_whisper = c->whisper - 3.0f;
-    if (near_whisper > threshold) threshold = near_whisper;
-    if (db < threshold) return 0;
-    if (db < (c->whisper + c->normal) * 0.5f) return 1;
-    if (db < (c->normal + c->shout) * 0.5f) return 2;
-    if (db < c->normal + (c->shout - c->normal) * 0.8f) return 3;
+    if (db < dv_threshold(c)) return 0;
+    /* The gate controls transmission only. Distance still follows voice level. */
+    if (db < c->normal - 6.0f) return 1;
+    if (db < c->normal + 6.0f) return 2;
+    if (db < c->normal + 12.0f) return 3;
     return 4;
 }
 
