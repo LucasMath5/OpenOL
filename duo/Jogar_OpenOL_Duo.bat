@@ -5,16 +5,11 @@ set "OPENOL_INSTALLER_SELF=%~f0"
 set "OPENOL_GAME_ROOT="
 set "OPENOL_DUO_PREPARE_ONLY="
 set "OPENOL_DUO_NAME="
-powershell.exe -NoLogo -NoProfile -Command "$s=[IO.File]::ReadAllText($env:OPENOL_INSTALLER_SELF); $p=([regex]'(?m)^# === OPENOL_POWERSHELL ===\r?$').Split($s,2); if($p.Count -ne 2){throw 'Instalador incompleto'}; & ([scriptblock]::Create($p[1]))"
-if errorlevel 1 (
-    echo.
-    echo Nao foi possivel preparar a partida. Veja a mensagem acima.
-    pause
-    exit /b 1
-)
-exit /b 0
+powershell.exe -NoLogo -NoProfile -Sta -WindowStyle Hidden -Command "$s=[IO.File]::ReadAllText($env:OPENOL_INSTALLER_SELF); $p=([regex]'(?m)^# === OPENOL_POWERSHELL ===\r?$').Split($s,2); if($p.Count -ne 2){throw 'Instalador incompleto'}; & ([scriptblock]::Create($p[1]))"
+exit /b %errorlevel%
 
 # === OPENOL_POWERSHELL ===
+param($duo)
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
 
@@ -154,7 +149,7 @@ function Invoke-ElevatedInstaller([string]$GameRoot) {
 & ([scriptblock]::Create(`$p[1]))
 "@
     $encoded = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($command))
-    Write-Host 'O Windows precisa autorizar a escrita na pasta do jogo. Aceite o aviso do UAC.'
+    if ($duo) { $duo.Status = 'Autorize a alteração da pasta do jogo no aviso do Windows.' }
     $child = Start-Process -FilePath (Join-Path $PSHOME 'powershell.exe') -ArgumentList '-NoLogo', '-NoProfile', '-EncodedCommand', $encoded -Verb RunAs -PassThru -Wait
     return $child.ExitCode
 }
@@ -287,7 +282,7 @@ function Get-VerifiedFile([string]$Url, [string]$Path, [string]$Sha256) {
     New-Item -ItemType Directory -Path (Split-Path -Parent $Path) -Force | Out-Null
     $pending = "$Path.$([guid]::NewGuid().ToString('N')).download"
     try {
-        Write-Host "Baixando $(Split-Path -Leaf $Path)..."
+        if ($duo) { $duo.Status = "Baixando $(Split-Path -Leaf $Path)…" }
         $curl = Get-Command curl.exe -ErrorAction SilentlyContinue
         if ($curl) {
             & $curl.Source --fail --location --silent --show-error --connect-timeout 15 --max-time 240 --retry 2 $Url --output $pending
@@ -367,19 +362,6 @@ function Get-DuoRelease {
         }
     }
     return $remote
-}
-
-function Select-DuoRelease([object]$Latest) {
-    $versions = @($Latest) + @($Latest.previous | Where-Object { $_ })
-    for ($i = 0; $i -lt $versions.Count; $i++) {
-        $label = if ($i -eq 0) { ' (mais recente)' } else { ' (anterior)' }
-        Write-Host "$($i + 1) - Duo $($versions[$i].version)$label"
-    }
-    do {
-        $number = 0
-        $choice = Read-Host 'Escolha a versao do relay'
-    } until ([int]::TryParse($choice, [ref]$number) -and $number -ge 1 -and $number -le $versions.Count)
-    return $versions[$number - 1]
 }
 
 function Test-InstalledPackage([string]$GameRoot, [string]$SourceRoot) {
@@ -464,7 +446,7 @@ function Invoke-PrepareGame([string]$GameRoot) {
     $tempDir = Join-Path ([IO.Path]::GetTempPath()) ('OpenOL-Setup-' + [guid]::NewGuid().ToString('N'))
     New-Item -ItemType Directory -Path $tempDir | Out-Null
     try {
-        Write-Host 'Verificando os arquivos do jogo...'
+        if ($duo) { $duo.Status = 'Verificando os arquivos do Outlast…' }
         Expand-Archive -LiteralPath $archive -DestinationPath $tempDir
         if (Test-InstalledPackage $GameRoot $tempDir) {
             Write-Host 'Cliente oficial 2.2.0 ja esta limpo.' -ForegroundColor Green
@@ -539,7 +521,7 @@ function Get-SteamPersona {
     return ''
 }
 
-function Get-DuoPlayerName([string]$GameRoot, [bool]$Playing) {
+function Get-DuoPlayerName([string]$GameRoot) {
     foreach ($profile in @('voice-profile-v2.txt','voice-profile.txt')) {
         $path = Join-Path (Join-Path $cacheRoot 'Voice') $profile
         if (-not (Test-Path -LiteralPath $path -PathType Leaf)) { continue }
@@ -555,10 +537,7 @@ function Get-DuoPlayerName([string]$GameRoot, [bool]$Playing) {
     $name = (Get-SteamPersona) -replace '[^a-zA-Z0-9_]', ''
     if ($name.Length -gt 32) { $name = $name.Substring(0,32) }
     if ($name -and $name -ne 'Player') { return $name }
-    if (-not $Playing) { return 'Player' }
-    do { $name = (Read-Host 'Escolha um nome para o jogo e a voz (letras, numeros ou _, ate 32)').Trim() }
-    until ($name -match '^[a-zA-Z0-9_]{1,32}$' -and $name -ne 'Player')
-    return $name
+    return 'Player'
 }
 
 function Start-DuoVoiceApp([object]$Release) {
@@ -687,44 +666,100 @@ function Get-DuoPanel([string]$Prefix, [string]$Command) {
     return $lines
 }
 
-function Invoke-Duo {
-    [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
-    New-Item -ItemType Directory -Path $cacheRoot -Force | Out-Null
-    $gameRoot = if ($env:OPENOL_GAME_ROOT) { $env:OPENOL_GAME_ROOT } else { Find-OutlastDirectory }
-    if ($env:OPENOL_DUO_PREPARE_ONLY) { Invoke-PrepareGame $gameRoot; return }
-    if (-not (Get-Process -Name steam -ErrorAction SilentlyContinue)) {
-        Start-Process 'steam://open/main'
-        Write-Host 'Abra a Steam, faca login e aguarde ficar online.'
-        [void](Read-Host 'Depois pressione ENTER')
+function Get-PanelView([string[]]$Lines) {
+    $players = @()
+    $roomMap = '-'
+    $checkpoint = '-'
+    $message = ''
+    $notice = ''
+    for ($i = 0; $i -lt $Lines.Count; $i++) {
+        $line = $Lines[$i]
+        if ($line -match '^Mapa da sala: (.*) \| Checkpoint compartilhado: (.*)$') {
+            $roomMap = $Matches[1]
+            $checkpoint = $Matches[2]
+        } elseif ($line -match '^Reunir dupla: (.+)$') {
+            $message = $Matches[1]
+        } elseif ($line -match '^(.*) \(#(\d+)\) \| (.+) \| Voz: (.+)$') {
+            $player = [pscustomobject]@{
+                Name = $Matches[1]; Id = $Matches[2]; State = $Matches[3]; Voice = $Matches[4]
+                Map = '-'; Checkpoint = '-'; Activity = ''
+            }
+            if ($Lines[$i+1] -match '^  Ultimo mapa: (.*) \| Checkpoint: (.*?)(?: \| Informado ha .*)?$') {
+                $player.Map = $Matches[1]
+                $player.Checkpoint = $Matches[2]
+            }
+            if ($Lines[$i+2] -match '^  Ultimo pacote: (.*) \| Personagem: (.*)$') {
+                $player.Activity = "Conexão há $($Matches[1])  ·  Personagem $($Matches[2])"
+            }
+            $players += $player
+            $i += 2
+        } elseif ($line -match '^(Sala PUBLIC indisponivel|A reuniao exige|Aguardando conexao)') {
+            $notice = $line
+        }
     }
-    $latest = Get-DuoRelease
-    $release = $latest
-    do {
-        Write-Host "OpenOL Duo $($release.version) | cliente $releaseVersion" -ForegroundColor Cyan
-        Write-Host '1 - Criar partida (anfitriao)'
-        Write-Host '2 - Entrar na partida (convidado)'
-        Write-Host '3 - Apenas instalar/atualizar o jogo'
-        Write-Host '4 - Escolher outra versao do relay (anfitriao)'
-        $role = Read-Host 'Escolha 1, 2, 3 ou 4'
-        if ($role -eq '4') { $release = Select-DuoRelease $latest }
-    } until ($role -in @('1','2','3'))
-    if ($role -ne '3') { Stop-AbandonedDuoProcesses; Assert-PortFree }
-    $env:OPENOL_DUO_NAME = Get-DuoPlayerName $gameRoot ($role -ne '3')
-    Invoke-PrepareGame $gameRoot
-    if ($role -eq '3') { Write-Host 'Preparacao concluida.'; return }
-    $porthole = Get-Porthole
+    return [pscustomobject]@{Players=$players; Map=$roomMap; Checkpoint=$checkpoint; Message=$message; Notice=$notice}
+}
+
+function Update-DuoPanel([string]$Prefix, [string]$Command) {
+    $view = Get-PanelView @(Get-DuoPanel $Prefix $Command)
+    $duo.Panel = $view
+    if ($Command -eq 'J') {
+        $duo.Result = $view.Message
+        $duo.Target = $null
+        if ($view.Message -like 'Pedido enviado*' -or $view.Message -like 'Ja existe*') {
+            $target = $view.Players | Where-Object State -eq 'aguardando confirmacao' | Select-Object -First 1
+            if ($target) {
+                $duo.Target = $target.Id
+                $duo.Result = "Aguardando a confirmação de $($target.Name)…"
+            }
+        }
+    } elseif ($duo.Target) {
+        $player = $view.Players | Where-Object Id -eq $duo.Target | Select-Object -First 1
+        if (-not $player) { $duo.Result = 'O jogador saiu da sala.' }
+        elseif ($player.State -eq 'no checkpoint da sala') {
+            $duo.Result = "$($player.Name) confirmou o checkpoint da sala."
+        } elseif ($player.State -eq 'sem confirmacao') {
+            $duo.Result = 'O jogo não confirmou a chegada. Você pode tentar de novo.'
+        } else { return }
+        $duo.Target = $null
+    }
+}
+
+function Invoke-Duo([object]$Action) {
+    $gameRoot = $duo.GameRoot
+    $role = $Action.Role
     $isHost = $role -eq '1'
-    $voiceRelease = if ($isHost) { $release } else { $latest }
-    $wantVoice = $false
-    if ($voiceRelease.voiceFile) {
-        do { $answer = (Read-Host 'Voz por proximidade ativa por padrao. ENTER para usar, N para jogar sem voz').Trim() } until ($answer -in @('', 'S', 'N'))
-        $wantVoice = $answer -ne 'N'
+    $release = $Action.Release
+    $voiceRelease = if ($isHost) { $release } else { $duo.Latest }
+    $wantVoice = $Action.Voice -and $voiceRelease.voiceFile
+    $env:OPENOL_DUO_NAME = $Action.Name
+    if ($role -ne '3') {
+        if (-not (Get-Process -Name steam -ErrorAction SilentlyContinue)) {
+            Start-Process 'steam://open/main'
+            throw 'Entre na Steam e tente novamente.'
+        }
+        Stop-AbandonedDuoProcesses
+        Assert-PortFree
     }
+    $duo.Status = 'Verificando os arquivos do Outlast…'
+    Invoke-PrepareGame $gameRoot
+    if ($role -eq '3') {
+        $duo.Status = 'Atualizando os componentes do Duo…'
+        $null = Get-Porthole
+        $null = Get-Relay $duo.Latest
+        if ($duo.Latest.voiceFile) { $null = Get-DuoVoiceApp $duo.Latest }
+        $duo.Status = 'Atualização concluída. O Outlast e o Duo estão prontos.'
+        return
+    }
+    $duo.Status = 'Preparando o Porthole…'
+    $porthole = Get-Porthole
     $relayProcess = $null
     $panelPrefix = $null
-    $panelOpen = $false
-    $lastReunion = ''
     $nextPanel = [DateTime]::MinValue
+    $duo.Panel = $null
+    $duo.Result = ''
+    $duo.Target = $null
+    $duo.VoiceState = if ($wantVoice) { 'Iniciando…' } else { 'Desligada' }
     $tunnel = $null
     $tunnelStreams = $null
     $voiceProcess = $null
@@ -735,6 +770,7 @@ function Invoke-Duo {
     $config = Join-Path $cacheRoot 'porthole-duo.toml'
     try {
         if ($isHost) {
+            $duo.Status = 'Iniciando o relay…'
             $relay = Get-Relay $release
             $savedVoice = $env:OPENOL_DUO_VOICE
             $savedPanel = $env:OPENOL_DUO_PANEL
@@ -757,83 +793,56 @@ function Invoke-Duo {
             $command = @('expose', "udp/127.0.0.1:$port", '--visibility', 'private', '--max-peers', '2', '--game-name', 'OpenOL-Duo')
         } else {
             $savedCode = Join-Path $cacheRoot 'host-code.txt'
-            $previousCode = if (Test-Path -LiteralPath $savedCode) { [IO.File]::ReadAllText($savedCode).Trim() } else { '' }
-            do {
-                $prompt = if ($previousCode) { "Codigo do anfitriao (ENTER para reutilizar $previousCode)" } else { 'Digite o codigo que o anfitriao enviou' }
-                $code = (Read-Host $prompt).Trim()
-                if (-not $code) { $code = $previousCode }
-            } until ($code -match '^[A-Za-z0-9-]{4,64}$')
+            $code = $Action.Code
             $command = @('connect', $code, '--auto-approve-ports', "udp/$port")
         }
         $arguments = @('--json', '--lang', 'en', '--config', ('"' + $config + '"')) + $command
-        Write-Host 'Preparando conexao pela Steam...'
+        $duo.Status = 'Preparando a conexão pela Steam…'
         $tunnelStreams = Start-DuoTunnel $porthole $arguments $tunnelLog $tunnelErr
         $tunnel = $tunnelStreams.Process
         $hostCode = Wait-Tunnel $tunnel $tunnelLog $tunnelErr $isHost
-        if ($isHost) {
-            Write-Host "CODIGO PARA SEU AMIGO: $hostCode" -ForegroundColor Green
-            Write-Host 'Envie este codigo se ele estiver diferente do que seu amigo tem.'
-        } else {
-            [IO.File]::WriteAllText($savedCode, $code)
-            Write-Host 'Conexao ao anfitriao pronta.' -ForegroundColor Green
-        }
+        if (-not $isHost) { [IO.File]::WriteAllText($savedCode, $code) }
+        $duo.HostCode = if ($isHost) { $hostCode } else { $code }
+        $duo.HasPanel = [bool]$panelPrefix
+        $duo.Phase = 'Playing'
+        $duo.Status = 'No Outlast, abra Multiplayer e clique em Connect.'
         Open-Game
         if ($wantVoice) {
             try {
                 $voiceProcess = Start-DuoVoiceApp $voiceRelease
-                if ($voiceRelease.version -eq '0.4.0-preview') {
-                    Write-Host 'Versao anterior da voz. Use F8 para ativar o microfone.'
-                } else {
-                    Write-Host 'A voz ativa automaticamente por volume. F8 alterna mudo/ativo. T ajusta o limiar na janela de voz.'
-                }
-            } catch { Write-Host "Voz indisponivel: $($_.Exception.Message). A partida pode continuar." -ForegroundColor Yellow }
-            Write-Host 'V reabre a janela de voz se ela fechar.'
+                $duo.VoiceState = 'Janela de voz aberta'
+            } catch { $duo.VoiceState = 'Voz indisponível. Clique em Abrir voz para tentar de novo.' }
         }
-        if ($panelPrefix) {
-            Write-Host 'P abre/fecha o painel de conexao. J tenta reunir a dupla no checkpoint.' -ForegroundColor Cyan
-        }
-        Write-Host 'Deixe esta janela aberta enquanto joga.'
-        Write-Host 'Se fechar o jogo, pressione R aqui para abri-lo de novo. Q encerra o Duo.'
-        while (-not $tunnel.HasExited -and (-not $isHost -or -not $relayProcess.HasExited)) {
-            $reunite = $false
-            if ([Console]::KeyAvailable) {
-                $key = [Console]::ReadKey($true).Key
-                if ($key -eq 'Q') { return }
-                if ($key -eq 'R') { Open-Game }
-                if ($panelPrefix -and $key -eq 'P') {
-                    $panelOpen = -not $panelOpen
-                    $nextPanel = [DateTime]::MinValue
-                    if (-not $panelOpen) { Write-Host 'Painel fechado. P abre o painel, J reune a dupla, Q encerra.' }
-                }
-                if ($panelPrefix -and $key -eq 'J') { $reunite = $true }
-                if ($key -eq 'V' -and $wantVoice -and (-not $voiceProcess -or $voiceProcess.HasExited)) {
-                    try { $voiceProcess = Start-DuoVoiceApp $voiceRelease }
-                    catch { Write-Host "Voz indisponivel: $($_.Exception.Message)" -ForegroundColor Yellow }
-                }
+        while (-not $duo.Stop -and -not $duo.Closing) {
+            if ($tunnel.HasExited -or ($isHost -and $relayProcess.HasExited)) {
+                throw 'A conexão foi encerrada. Abra uma nova partida.'
             }
-            if ($reunite -or ($panelOpen -and [DateTime]::UtcNow -ge $nextPanel)) {
+            $command = ''
+            [void]$duo.Commands.TryDequeue([ref]$command)
+            if ($command -eq 'Game') { Open-Game }
+            if ($wantVoice -and $voiceProcess -and $voiceProcess.HasExited) {
+                $duo.VoiceState = 'Janela de voz fechada'
+            }
+            if ($command -eq 'Voice' -and $wantVoice -and (-not $voiceProcess -or $voiceProcess.HasExited)) {
                 try {
-                    $command = if ($reunite) { 'J' } else { 'P' }
-                    $lines = @(Get-DuoPanel $panelPrefix $command)
-                    if ($reunite) { $lastReunion = $lines | Where-Object { $_ -like 'Reunir dupla:*' } }
-                    if ($panelOpen) {
-                        Clear-Host
-                        Write-Host "OpenOL Duo $($release.version) | Codigo: $hostCode" -ForegroundColor Green
-                        Write-Host 'P fecha o painel | J reunir dupla | R abrir jogo | V reabrir voz | Q sair'
-                    }
-                    foreach ($line in $lines) { Write-Host $line }
-                    if ($panelOpen -and -not $reunite -and $lastReunion) {
-                        Write-Host "Ultimo pedido - $lastReunion" -ForegroundColor Cyan
-                    }
-                    $nextPanel = [DateTime]::UtcNow.AddSeconds(1)
+                    $voiceProcess = Start-DuoVoiceApp $voiceRelease
+                    $duo.VoiceState = 'Janela de voz aberta'
+                } catch { $duo.VoiceState = 'Falha ao abrir a voz. Tente de novo.' }
+            }
+            if ($panelPrefix -and ($command -eq 'J' -or [DateTime]::UtcNow -ge $nextPanel)) {
+                try {
+                    $request = if ($command -eq 'J') { 'J' } else { 'P' }
+                    Update-DuoPanel $panelPrefix $request
+                    $duo.PanelError = ''
                 } catch {
-                    $panelOpen = $false
-                    Write-Host "Painel indisponivel: $($_.Exception.Message)" -ForegroundColor Yellow
+                    $duo.Panel = $null
+                    $duo.PanelError = 'Sem resposta do relay. Tentando novamente…'
                 }
+                $nextPanel = [DateTime]::UtcNow.AddSeconds(1)
             }
             Start-Sleep -Milliseconds 100
         }
-        throw "Um dos servicos do Duo foi encerrado. Consulte $logs e abra o BAT novamente."
+        $duo.Status = 'Partida encerrada.'
     } finally {
         foreach ($process in @($voiceProcess, $tunnel, $relayProcess)) {
             if ($process -and -not $process.HasExited) { $process.Kill(); $process.WaitForExit() }
@@ -851,21 +860,470 @@ function Invoke-Duo {
     }
 }
 
-function Start-DuoSession {
-    if ($env:OPENOL_DUO_PREPARE_ONLY) { Invoke-Duo; return }
-    $mutex = [Threading.Mutex]::new($false, 'Local\OpenOL-Duo-Session')
-    $acquired = $false
-    try {
-        try { $acquired = $mutex.WaitOne(0) } catch [Threading.AbandonedMutexException] { $acquired = $true }
-        if (-not $acquired) { throw 'O BAT do OpenOL Duo ja esta aberto. Volte para a janela anterior.' }
-        Invoke-Duo
-    } finally {
-        if ($acquired) { $mutex.ReleaseMutex() }
-        $mutex.Dispose()
+function Start-DuoWorker {
+    [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+    New-Item -ItemType Directory -Path $cacheRoot -Force | Out-Null
+    $duo.GameRoot = Find-OutlastDirectory
+    $duo.Name = Get-DuoPlayerName $duo.GameRoot
+    $savedCode = Join-Path $cacheRoot 'host-code.txt'
+    if (Test-Path -LiteralPath $savedCode) {
+        $duo.Code = [IO.File]::ReadAllText($savedCode).Trim()
+    }
+    $duo.Latest = Get-DuoRelease
+    $duo.Status = ''
+    $duo.Phase = 'Ready'
+    while (-not $duo.Closing) {
+        $action = $duo.Action
+        if (-not $action) { Start-Sleep -Milliseconds 80; continue }
+        $duo.Action = $null
+        $duo.Stop = $false
+        $duo.PanelError = ''
+        $duo.Failed = $false
+        $duo.Commands = [Collections.Concurrent.ConcurrentQueue[string]]::new()
+        try {
+            Invoke-Duo $action
+        } catch {
+            $duo.Failed = $true
+            $duo.Status = $_.Exception.Message
+        } finally {
+            $duo.Phase = 'Ready'
+        }
     }
 }
 
-try { Start-DuoSession; exit 0 } catch {
-    Write-Host ('ERRO: ' + $_.Exception.Message) -ForegroundColor Red
+if ($env:OPENOL_DUO_PREPARE_ONLY) {
+    try { Invoke-PrepareGame $env:OPENOL_GAME_ROOT; exit 0 } catch { Write-Host $_.Exception.Message; exit 1 }
+}
+if ($duo) {
+    try { Start-DuoWorker } catch {
+        $duo.Status = $_.Exception.Message
+        $duo.Failed = $true
+        $duo.Phase = 'Error'
+    }
+    return
+}
+
+function Set-Mode {
+    if ($state.Phase -eq 'Ready') {
+        $state.Failed = $false
+        $state.Status = ''
+    }
+    $hostMode = $ui.HostMode.IsChecked
+    $guestMode = $ui.GuestMode.IsChecked
+    $updating = $ui.UpdateMode.IsChecked
+    $ui.Fields.Visibility = if ($updating) { 'Collapsed' } else { 'Visible' }
+    $ui.CodeField.Visibility = if ($guestMode) { 'Visible' } else { 'Collapsed' }
+    $ui.VersionField.Visibility = if ($hostMode) { 'Visible' } else { 'Collapsed' }
+    $ui.VoiceEnabled.Visibility = $ui.Fields.Visibility
+    $ui.VoiceHint.Visibility = $ui.Fields.Visibility
+    $ui.VoiceEnabled.IsEnabled = -not $hostMode -or [bool]$state.Versions[$ui.Versions.SelectedIndex].voiceFile
+    $ui.VoiceHint.Text = if ($ui.VoiceEnabled.IsEnabled) {
+        'A voz abre em outra janela. Use F8 para silenciar o microfone.'
+    } else { 'Esta versão do relay não oferece voz.' }
+    if ($hostMode) {
+        $ui.Heading.Text = 'Jogue como anfitrião'
+        $ui.Description.Text = 'Crie a partida e envie o código ao seu amigo.'
+        $ui.StartButton.Content = 'Criar partida'
+    } elseif ($guestMode) {
+        $ui.Heading.Text = 'Entre na partida do seu amigo'
+        $ui.Description.Text = 'Cole o código recebido. O Duo guarda o último código usado.'
+        $ui.StartButton.Content = 'Entrar na partida'
+    } else {
+        $ui.Heading.Text = 'Atualizar o OpenOL Duo'
+        $ui.Description.Text = 'O Duo verifica os arquivos do Outlast, atualiza o relay e prepara a voz. Feche o jogo antes de começar.'
+        $ui.StartButton.Content = 'Verificar e atualizar'
+    }
+}
+
+function Start-Action {
+    if ($state.Phase -ne 'Ready') { return }
+    $role = if ($ui.HostMode.IsChecked) { '1' } elseif ($ui.GuestMode.IsChecked) { '2' } else { '3' }
+    $name = $ui.PlayerName.Text.Trim()
+    $code = $ui.JoinCode.Text.Trim()
+    if ($role -eq '3') { $name = $state.Name }
+    if ($role -ne '3' -and ($name -notmatch '^[a-zA-Z0-9_]{1,32}$' -or $name -eq 'Player')) {
+        $state.Failed = $true
+        $state.Status = 'Use um nome próprio com até 32 letras, números ou _.'
+        [void]$ui.PlayerName.Focus()
+        return
+    }
+    if ($role -eq '2' -and $code -notmatch '^[A-Za-z0-9-]{4,64}$') {
+        $state.Failed = $true
+        $state.Status = 'Insira o código enviado pelo anfitrião.'
+        [void]$ui.JoinCode.Focus()
+        return
+    }
+    $release = if ($role -eq '1') { $state.Versions[$ui.Versions.SelectedIndex] } else { $state.Latest }
+    $state.Failed = $false
+    $state.Status = 'Preparando o Outlast…'
+    $state.Phase = 'Preparing'
+    $state.Action = [pscustomobject]@{
+        Role = $role; Name = $name; Code = $code; Release = $release
+        Voice = $ui.VoiceEnabled.IsChecked -and $ui.VoiceEnabled.IsEnabled
+    }
+    $ui.Home.Visibility = 'Collapsed'
+    $ui.Busy.Visibility = 'Visible'
+    $ui.Status.Text = $state.Status
+}
+
+function Show-Player([string]$Slot, [object]$Player) {
+    $ui[$Slot+'Name'].Text = if ($Player) { $Player.Name } else { 'Aguardando jogador' }
+    $ui[$Slot+'State'].Text = if (-not $Player) { 'Sem conexão' }
+        elseif ($Player.State -eq 'no checkpoint da sala' -and $state.Panel.Checkpoint -eq '-') { 'Conectado' }
+        else { $Player.State -replace 'confirmacao','confirmação' }
+    $ui[$Slot+'State'].Foreground = if ($Player.State -eq 'no checkpoint da sala') { '#91DABA' } else { '#FFBD8D' }
+    $ui[$Slot+'Map'].Text = if ($Player -and $Player.Map -ne '-') { $Player.Map } else { 'Mapa pendente' }
+    $ui[$Slot+'Checkpoint'].Text = if ($Player -and $Player.Checkpoint -ne '-') { $Player.Checkpoint } else { 'Sem checkpoint informado' }
+    $ui[$Slot+'Voice'].Text = if ($Player) { "Voz · $($Player.Voice)" } else { '' }
+    $ui[$Slot+'Activity'].Text = if ($Player) { $Player.Activity -replace ' atras',' atrás' } else { '' }
+}
+
+function Show-DuoSession {
+    $hostMode = $ui.HostMode.IsChecked
+    $ui.RoomCode.Text = $state.HostCode
+    $ui.CodeLabel.Text = if ($hostMode) { 'Código para seu amigo' } else { 'Código do anfitrião' }
+    $ui.CopyCode.Visibility = if ($hostMode) { 'Visible' } else { 'Collapsed' }
+    $ui.HostPanel.Visibility = if ($state.HasPanel) { 'Visible' } else { 'Collapsed' }
+    $ui.VoiceButton.Visibility = if ($state.VoiceState -eq 'Desligada') { 'Collapsed' } else { 'Visible' }
+    $ui.VoiceButton.IsEnabled = $state.VoiceState -notin @('Janela de voz aberta','Iniciando…')
+    $connection = if ($hostMode) { 'Sala PUBLIC' } else { 'Conectado ao anfitrião' }
+    $ui.LocalState.Text = "$connection   ·   $($ui.PlayerName.Text.Trim())   ·   $($state.VoiceState)"
+    if ($state.Stop) { $ui.Status.Text = 'Encerrando a partida…' }
+    $ui.StopButton.IsEnabled = -not $state.Stop
+    if (-not $state.HasPanel) { return }
+    $panel = $state.Panel
+    $players = @($panel.Players | Where-Object { $_ })
+    $ui.Shared.Text = if ($panel.Checkpoint -and $panel.Checkpoint -ne '-') {
+        "Checkpoint compartilhado · $($panel.Checkpoint)"
+    } else { 'Aguardando o primeiro checkpoint compartilhado' }
+    Show-Player 'First' $players[0]
+    Show-Player 'Second' $players[1]
+    $ui.Reunite.IsEnabled = $players.Count -eq 2 -and $panel.Checkpoint -ne '-' -and -not $state.Stop -and -not $state.Target
+    $ui.ReunionStatus.Text = if ($state.PanelError) { $state.PanelError }
+        elseif ($state.Result) { $state.Result -replace 'Ja existe','Já existe' -replace 'nao','não' }
+        elseif ($players.Count -lt 2) { 'Aguardando os dois jogadores no Multiplayer.' }
+        else { 'O Duo pede ao jogador atrasado que carregue o checkpoint compartilhado.' }
+}
+
+function Show-DuoWindow {
+    Add-Type -AssemblyName PresentationFramework, PresentationCore, WindowsBase
+    $layout = @'
+<Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="OpenOL Duo" Width="860" Height="706" MinWidth="650" MinHeight="500"
+        WindowStartupLocation="CenterScreen" Background="#101416" Foreground="#F0F3F2"
+        FontFamily="Segoe UI" FontSize="15" UseLayoutRounding="True">
+  <Window.Resources>
+    <Style TargetType="TextBlock">
+      <Setter Property="TextWrapping" Value="Wrap"/>
+      <Setter Property="VerticalAlignment" Value="Center"/>
+    </Style>
+    <Style x:Key="Hint" TargetType="TextBlock" BasedOn="{StaticResource {x:Type TextBlock}}">
+      <Setter Property="Foreground" Value="#A6B4B7"/>
+      <Setter Property="FontSize" Value="14"/>
+    </Style>
+    <Style x:Key="Title" TargetType="TextBlock" BasedOn="{StaticResource {x:Type TextBlock}}">
+      <Setter Property="FontSize" Value="24"/>
+      <Setter Property="FontWeight" Value="SemiBold"/>
+    </Style>
+    <Style x:Key="Card" TargetType="Border">
+      <Setter Property="Background" Value="#1B2225"/>
+      <Setter Property="CornerRadius" Value="10"/>
+      <Setter Property="Padding" Value="20"/>
+      <Setter Property="BorderThickness" Value="1"/>
+      <Setter Property="BorderBrush" Value="#313C40"/>
+    </Style>
+    <Style TargetType="Button">
+      <Setter Property="Foreground" Value="#F5F7F7"/>
+      <Setter Property="Background" Value="#303A3E"/>
+      <Setter Property="FontWeight" Value="SemiBold"/>
+      <Setter Property="Padding" Value="17,10"/>
+      <Setter Property="Cursor" Value="Hand"/>
+      <Setter Property="MinHeight" Value="42"/>
+      <Setter Property="Template">
+        <Setter.Value>
+          <ControlTemplate TargetType="Button">
+            <Border x:Name="surface" Background="{TemplateBinding Background}" Padding="{TemplateBinding Padding}" CornerRadius="6">
+              <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
+            </Border>
+            <ControlTemplate.Triggers>
+              <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="surface" Property="Opacity" Value=".8"/></Trigger>
+              <Trigger Property="IsPressed" Value="True"><Setter TargetName="surface" Property="Opacity" Value=".65"/></Trigger>
+              <Trigger Property="IsEnabled" Value="False"><Setter TargetName="surface" Property="Opacity" Value=".4"/></Trigger>
+              <Trigger Property="IsKeyboardFocused" Value="True">
+                <Setter TargetName="surface" Property="BorderBrush" Value="White"/>
+                <Setter TargetName="surface" Property="BorderThickness" Value="1"/>
+              </Trigger>
+            </ControlTemplate.Triggers>
+          </ControlTemplate>
+        </Setter.Value>
+      </Setter>
+    </Style>
+    <Style x:Key="Main" TargetType="Button" BasedOn="{StaticResource {x:Type Button}}">
+      <Setter Property="Background" Value="#FFAD78"/>
+      <Setter Property="Foreground" Value="#201610"/>
+    </Style>
+    <Style TargetType="TextBox">
+      <Setter Property="Background" Value="#101619"/>
+      <Setter Property="BorderBrush" Value="#47575C"/>
+      <Setter Property="Foreground" Value="#F5F7F7"/>
+      <Setter Property="CaretBrush" Value="White"/>
+      <Setter Property="Padding" Value="10,8"/>
+      <Setter Property="Height" Value="42"/>
+      <Setter Property="VerticalContentAlignment" Value="Center"/>
+    </Style>
+    <Style TargetType="ComboBox">
+      <Setter Property="Foreground" Value="#F5F7F7"/>
+      <Setter Property="Template">
+        <Setter.Value>
+          <ControlTemplate TargetType="ComboBox">
+            <Grid>
+              <ToggleButton Focusable="False" ClickMode="Press"
+                            IsChecked="{Binding IsDropDownOpen, RelativeSource={RelativeSource TemplatedParent}, Mode=TwoWay}">
+                <ToggleButton.Template>
+                  <ControlTemplate TargetType="ToggleButton">
+                    <Border Background="#101619" BorderBrush="#47575C" BorderThickness="1">
+                      <TextBlock Text="⌄" FontSize="18" Foreground="#CAD6D9" HorizontalAlignment="Right" Margin="0,0,12,4"/>
+                    </Border>
+                  </ControlTemplate>
+                </ToggleButton.Template>
+              </ToggleButton>
+              <ContentPresenter Content="{TemplateBinding SelectionBoxItem}" IsHitTestVisible="False"
+                                Margin="11,0,35,0" VerticalAlignment="Center"/>
+              <Popup x:Name="PART_Popup" IsOpen="{TemplateBinding IsDropDownOpen}" Placement="Bottom" AllowsTransparency="True">
+                <Border Background="#182024" BorderThickness="1" BorderBrush="#47575C" MinWidth="{TemplateBinding ActualWidth}">
+                  <ScrollViewer MaxHeight="220" VerticalScrollBarVisibility="Auto"><ItemsPresenter/></ScrollViewer>
+                </Border>
+              </Popup>
+            </Grid>
+          </ControlTemplate>
+        </Setter.Value>
+      </Setter>
+    </Style>
+    <Style TargetType="ComboBoxItem">
+      <Setter Property="Foreground" Value="#F5F7F7"/>
+      <Setter Property="Padding" Value="10,8"/>
+      <Setter Property="Template">
+        <Setter.Value>
+          <ControlTemplate TargetType="ComboBoxItem">
+            <Border Background="{TemplateBinding Background}" Padding="{TemplateBinding Padding}">
+              <ContentPresenter/>
+            </Border>
+          </ControlTemplate>
+        </Setter.Value>
+      </Setter>
+      <Setter Property="Background" Value="Transparent"/>
+      <Style.Triggers>
+        <Trigger Property="IsSelected" Value="True"><Setter Property="Foreground" Value="#FFAD78"/></Trigger>
+        <Trigger Property="IsHighlighted" Value="True"><Setter Property="Background" Value="#334348"/></Trigger>
+      </Style.Triggers>
+    </Style>
+    <Style TargetType="RadioButton">
+      <Setter Property="Foreground" Value="#C1CED1"/>
+      <Setter Property="Background" Value="#1B2225"/>
+      <Setter Property="Cursor" Value="Hand"/>
+      <Setter Property="FontWeight" Value="SemiBold"/>
+      <Setter Property="Template">
+        <Setter.Value>
+          <ControlTemplate TargetType="RadioButton">
+            <Border x:Name="tab" Background="{TemplateBinding Background}" BorderThickness="0,0,0,3" BorderBrush="Transparent" Padding="4,14">
+              <ContentPresenter HorizontalAlignment="Center"/>
+            </Border>
+            <ControlTemplate.Triggers>
+              <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="tab" Property="Background" Value="#253034"/></Trigger>
+              <Trigger Property="IsChecked" Value="True">
+                <Setter Property="Foreground" Value="#FFB584"/>
+                <Setter TargetName="tab" Property="BorderBrush" Value="#FFAD78"/>
+              </Trigger>
+              <Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="tab" Property="Background" Value="#303A3E"/></Trigger>
+            </ControlTemplate.Triggers>
+          </ControlTemplate>
+        </Setter.Value>
+      </Setter>
+    </Style>
+  </Window.Resources>
+  <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+    <StackPanel Margin="34,22,34,26">
+      <DockPanel Margin="0,0,0,24">
+        <TextBlock x:Name="VersionLabel" DockPanel.Dock="Right" Style="{StaticResource Hint}" TextAlignment="Right"/>
+        <TextBlock FontSize="27" FontWeight="Bold">OpenOL <Run Foreground="#FFAD78">Duo</Run></TextBlock>
+      </DockPanel>
+      <StackPanel x:Name="Home" Visibility="Collapsed">
+        <UniformGrid Columns="3" Margin="0,0,0,18">
+          <RadioButton x:Name="HostMode" Content="Criar partida" GroupName="Mode" IsChecked="True"/>
+          <RadioButton x:Name="GuestMode" Content="Entrar com código" GroupName="Mode"/>
+          <RadioButton x:Name="UpdateMode" Content="Atualizar" GroupName="Mode"/>
+        </UniformGrid>
+        <Border Style="{StaticResource Card}" Padding="26">
+          <StackPanel>
+            <TextBlock x:Name="Heading" Style="{StaticResource Title}"/>
+            <TextBlock x:Name="Description" Style="{StaticResource Hint}" Margin="0,6,0,22"/>
+            <Grid x:Name="Fields">
+              <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="22"/><ColumnDefinition/></Grid.ColumnDefinitions>
+              <StackPanel>
+                <Label Target="{Binding ElementName=PlayerName}" Foreground="#DAE3E5" Padding="0,0,0,8" Content="Nome no Outlast"/>
+                <TextBox x:Name="PlayerName" MaxLength="32"/>
+              </StackPanel>
+              <StackPanel x:Name="CodeField" Grid.Column="2">
+                <Label Target="{Binding ElementName=JoinCode}" Foreground="#DAE3E5" Padding="0,0,0,8" Content="Código do anfitrião"/>
+                <TextBox x:Name="JoinCode" MaxLength="64"/>
+              </StackPanel>
+              <StackPanel x:Name="VersionField" Grid.Column="2">
+                <Label Target="{Binding ElementName=Versions}" Foreground="#DAE3E5" Padding="0,0,0,8" Content="Versão do relay"/>
+                <ComboBox x:Name="Versions" Height="42" VerticalContentAlignment="Center" Padding="10,5"/>
+              </StackPanel>
+            </Grid>
+            <CheckBox x:Name="VoiceEnabled" IsChecked="True" FontSize="15" Margin="0,24,0,0" Foreground="#F1F5F5" Content="Ativar voz por proximidade" VerticalContentAlignment="Center"/>
+            <TextBlock x:Name="VoiceHint" Style="{StaticResource Hint}" Margin="21,5,0,0" Text="A voz abre em outra janela. Use F8 para silenciar o microfone."/>
+            <Button x:Name="StartButton" Style="{StaticResource Main}" IsDefault="True" Margin="0,28,0,0" Height="49"/>
+          </StackPanel>
+        </Border>
+        <TextBlock x:Name="InstallPath" Style="{StaticResource Hint}" Margin="0,18,0,0"/>
+      </StackPanel>
+      <StackPanel x:Name="Busy" Margin="0,64,0,0">
+        <TextBlock Style="{StaticResource Title}" x:Name="BusyTitle" Text="Preparando o Duo"/>
+        <ProgressBar IsIndeterminate="True" Height="4" Foreground="#FFAD78" Background="#253034" BorderThickness="0" Margin="0,20,0,12"/>
+      </StackPanel>
+      <StackPanel x:Name="Session" Visibility="Collapsed">
+        <Border Style="{StaticResource Card}" Background="#212A2D" Padding="18,14">
+          <DockPanel>
+            <Button x:Name="CopyCode" DockPanel.Dock="Right" Content="Copiar código" Margin="16,0,0,0"/>
+            <StackPanel>
+              <TextBlock x:Name="CodeLabel" Style="{StaticResource Hint}"/>
+              <TextBlock x:Name="RoomCode" FontFamily="Consolas" Foreground="#FFB584" FontSize="25" FontWeight="Bold" Margin="0,4,0,0"/>
+            </StackPanel>
+          </DockPanel>
+        </Border>
+        <StackPanel x:Name="HostPanel">
+          <TextBlock x:Name="Shared" Margin="0,18,0,12" FontWeight="SemiBold"/>
+          <UniformGrid Columns="2">
+            <Border Style="{StaticResource Card}" Margin="0,0,7,0">
+              <StackPanel>
+                <TextBlock x:Name="FirstName" Style="{StaticResource Title}"/>
+                <TextBlock x:Name="FirstState" Margin="0,4,0,12"/>
+                <TextBlock x:Name="FirstMap" Style="{StaticResource Hint}"/>
+                <TextBlock x:Name="FirstCheckpoint" Margin="0,6,0,10"/>
+                <TextBlock x:Name="FirstVoice"/>
+                <TextBlock x:Name="FirstActivity" Style="{StaticResource Hint}" Margin="0,6,0,0"/>
+              </StackPanel>
+            </Border>
+            <Border Style="{StaticResource Card}" Margin="7,0,0,0">
+              <StackPanel>
+                <TextBlock x:Name="SecondName" Style="{StaticResource Title}"/>
+                <TextBlock x:Name="SecondState" Margin="0,4,0,12"/>
+                <TextBlock x:Name="SecondMap" Style="{StaticResource Hint}"/>
+                <TextBlock x:Name="SecondCheckpoint" Margin="0,6,0,10"/>
+                <TextBlock x:Name="SecondVoice"/>
+                <TextBlock x:Name="SecondActivity" Style="{StaticResource Hint}" Margin="0,6,0,0"/>
+              </StackPanel>
+            </Border>
+          </UniformGrid>
+          <DockPanel Margin="0,16,0,0">
+            <Button x:Name="Reunite" DockPanel.Dock="Right" Content="Reunir dupla" Style="{StaticResource Main}" Margin="12,0,0,0"/>
+            <TextBlock x:Name="ReunionStatus" Style="{StaticResource Hint}"/>
+          </DockPanel>
+        </StackPanel>
+        <TextBlock x:Name="LocalState" Margin="0,18,0,0" Style="{StaticResource Hint}"/>
+        <DockPanel Margin="0,18,0,0">
+          <Button x:Name="StopButton" DockPanel.Dock="Right" Content="Encerrar partida"/>
+          <Button x:Name="OpenGameButton" DockPanel.Dock="Left" Content="Abrir Outlast"/>
+          <Button x:Name="VoiceButton" DockPanel.Dock="Left" Content="Abrir voz" Margin="10,0,0,0"/>
+          <TextBlock/>
+        </DockPanel>
+      </StackPanel>
+      <TextBlock x:Name="Status" Margin="0,16,0,0" Text="Procurando o Outlast na Steam…" Foreground="#A5D8BF" FontSize="15"/>
+    </StackPanel>
+  </ScrollViewer>
+</Window>
+'@
+    $window = [Windows.Markup.XamlReader]::Parse($layout)
+    $ui = @{}
+    foreach ($match in [regex]::Matches($layout, 'x:Name="(\w+)"')) {
+        $key = $match.Groups[1].Value
+        $ui[$key] = $window.FindName($key)
+    }
+    $state = [hashtable]::Synchronized(@{
+        Phase='Loading'; Closing=$false; Stop=$false; Failed=$false
+        Status='Procurando o Outlast na Steam…'; Action=$null; Commands=$null
+    })
+    $worker = [PowerShell]::Create()
+    $scriptText = [IO.File]::ReadAllText($env:OPENOL_INSTALLER_SELF)
+    $source = ([regex]'(?m)^# === OPENOL_POWERSHELL ===\r?$').Split($scriptText,2)[1]
+    [void]$worker.AddScript($source).AddArgument($state)
+    $job = $worker.BeginInvoke()
+    $timer = [Windows.Threading.DispatcherTimer]::new()
+    $timer.Interval = [TimeSpan]::FromMilliseconds(180)
+    $ui.StartButton.Add_Click({ Start-Action })
+    foreach ($tab in @($ui.HostMode,$ui.GuestMode,$ui.UpdateMode)) { $tab.Add_Checked({ Set-Mode }) }
+    $ui.Versions.Add_SelectionChanged({ if ($ui.Versions.SelectedIndex -ge 0) { Set-Mode } })
+    $ui.CopyCode.Add_Click({
+        try { [Windows.Clipboard]::SetText($state.HostCode); $ui.CopyCode.Content = 'Copiado!' }
+        catch { $ui.CopyCode.Content = 'Tentar copiar' }
+    })
+    $ui.Reunite.Add_Click({
+        $state.Result = 'Enviando o pedido ao relay…'
+        $state.Commands.Enqueue('J')
+    })
+    $ui.OpenGameButton.Add_Click({ $state.Commands.Enqueue('Game') })
+    $ui.VoiceButton.Add_Click({ $state.Commands.Enqueue('Voice') })
+    $ui.StopButton.Add_Click({ $state.Stop = $true })
+    $window.Add_Closing({
+        param($sender,$eventArgs)
+        if ($state.Phase -eq 'Preparing') {
+            $eventArgs.Cancel = $true
+            $state.Status = 'Aguarde a conclusão da preparação antes de fechar.'
+        } elseif ($state.Phase -eq 'Playing' -and -not $state.Stop) {
+            $answer = [Windows.MessageBox]::Show($window,'Fechar esta janela encerra a conexão da partida. Deseja sair?', 'OpenOL Duo','YesNo','Question')
+            if ($answer -ne 'Yes') { $eventArgs.Cancel = $true }
+        }
+        if (-not $eventArgs.Cancel) { $state.Closing = $true }
+    })
+    $timer.Add_Tick({
+        if ($job.IsCompleted -and $state.Phase -ne 'Error') {
+            $state.Phase = 'Error'
+            $state.Status = 'O Duo foi interrompido. Feche a janela e tente novamente.'
+            if ($worker.Streams.Error.Count) { $state.Status = $worker.Streams.Error[0].Exception.Message }
+            $state.Failed = $true
+        }
+        if ($state.Latest -and $ui.Versions.Items.Count -eq 0) {
+            $state.Versions = @($state.Latest) + @($state.Latest.previous | Where-Object { $_ })
+            $ui.PlayerName.Text = if ($state.Name -eq 'Player') { '' } else { $state.Name }
+            $ui.JoinCode.Text = $state.Code
+            $ui.InstallPath.Text = $state.GameRoot
+            $ui.VersionLabel.Text = "Duo $($state.Latest.version)   ·   OpenOL $releaseVersion"
+            foreach ($entry in $state.Versions) { [void]$ui.Versions.Items.Add($entry.version) }
+            $ui.Versions.SelectedIndex = 0
+        }
+        $ui.Home.Visibility = if ($state.Phase -eq 'Ready') { 'Visible' } else { 'Collapsed' }
+        $ui.Busy.Visibility = if ($state.Phase -in @('Loading','Preparing')) { 'Visible' } else { 'Collapsed' }
+        $ui.Session.Visibility = if ($state.Phase -eq 'Playing') { 'Visible' } else { 'Collapsed' }
+        $ui.Status.Text = $state.Status
+        $ui.Status.Foreground = if ($state.Failed) { '#FFAC98' } else { '#A5D8BF' }
+        if ($state.Phase -eq 'Playing') { Show-DuoSession }
+        else { $ui.CopyCode.Content = 'Copiar código' }
+    })
+    try {
+        $timer.Start()
+        [void]$window.ShowDialog()
+    } finally {
+        $timer.Stop()
+        $state.Closing = $true
+        [void]$worker.EndInvoke($job)
+        $worker.Dispose()
+    }
+}
+
+$mutex = [Threading.Mutex]::new($false, 'Local\OpenOL-Duo-Session')
+$acquired = $false
+try {
+    try { $acquired = $mutex.WaitOne(0) } catch [Threading.AbandonedMutexException] { $acquired = $true }
+    if (-not $acquired) { throw 'O OpenOL Duo já está aberto. Volte à janela anterior.' }
+    Show-DuoWindow
+} catch {
+    Add-Type -AssemblyName PresentationFramework
+    [void][Windows.MessageBox]::Show($_.Exception.Message, 'OpenOL Duo')
     exit 1
+} finally {
+    if ($acquired) { $mutex.ReleaseMutex() }
+    $mutex.Dispose()
 }

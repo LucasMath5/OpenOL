@@ -3,10 +3,10 @@
 O mesmo `Jogar_OpenOL_Duo.bat` serve para os dois jogadores.
 
 1. Tenham o Outlast e a DLC instalados na Steam, com a Steam online.
-2. O anfitrião abre o BAT, escolhe `1` e aguarda o código.
-3. O convidado abre o BAT, escolhe `2` e digita esse código. O BAT lembra o código nos próximos usos.
+2. O anfitrião abre o BAT, escolhe **Criar partida**, confirma seu nome e clica em **Criar partida**. Quando o código aparecer, clique em **Copiar código** e envie ao amigo.
+3. O convidado abre o BAT, escolhe **Entrar com código**, cola o código e clica em **Entrar na partida**. O Duo guarda o último código usado.
 4. Os dois abrem **Multiplayer > Connect**, com `127.0.0.1:7777` e sala `PUBLIC` já preenchidos. Cada jogador precisa de um nome próprio. O BAT reaproveita o nome do perfil de voz, do jogo ou da Steam. Se a janela de voz solicitar o nome, confirme o sugerido com Enter. Ele precisa coincidir com o campo **Username** no jogo.
-5. Mantenham a janela do BAT aberta. `R` reabre o jogo caso seja fechado. `Q` encerra a sessão.
+5. Mantenham a janela do Duo aberta. **Abrir Outlast** inicia o jogo novamente e **Encerrar partida** encerra a conexão. Para verificar os arquivos sem iniciar uma sessão, escolha **Atualizar** e clique em **Verificar e atualizar**.
 
 O BAT verifica o cliente oficial 2.2.0, restaura arquivos modificados com uma cópia de segurança, instala o relay Duo no anfitrião e usa o Porthole Standalone para transportar a porta UDP 7777.
 
@@ -22,21 +22,21 @@ O BAT verifica o cliente oficial 2.2.0, restaura arquivos modificados com uma c�
 
 O checkpoint compartilhado fica na memória do relay enquanto a sala está ativa. Um jogador que ainda está alcançando o checkpoint atual não pode fazer o progresso da dupla voltar a um ponto anterior. A detecção de mundos divergentes durante uma conexão silenciosa exige o cliente compilado a partir da branch `feature/automatic-resync`.
 
-O BAT consulta `release.json` ao iniciar, baixa a versão mais recente e verifica o SHA-256. Se uma atualização apresentar problemas, o anfitrião pode escolher a opção `4`, selecionar a versão anterior e então usar `1` para criar a partida. O cliente original da Steam e sua DLC são necessários.
+O BAT consulta `release.json` ao iniciar, baixa a versão mais recente e verifica o SHA-256. Para voltar a uma versão anterior, escolha-a em **Versão do relay** na aba **Criar partida**. O painel de conexão está disponível a partir do relay 0.5.0.
 
 ## Painel de conexão e reunião da dupla
 
-O anfitrião precisa do BAT da versão 0.5.0 ou mais recente. O convidado pode continuar usando o BAT anterior. Na janela do BAT do anfitrião, pressione **P** para abrir o painel e **P** novamente para fechar. O painel se atualiza a cada segundo.
+O painel aparece automaticamente na janela do anfitrião depois que o Porthole cria a partida. A janela do convidado mostra a conexão local, o código usado e o estado da voz. O painel do anfitrião se atualiza a cada segundo.
 
 O painel mostra o mapa e o checkpoint da sala, o último mapa e checkpoint informados por cada jogador, a idade do último pacote e da última atualização do personagem. A voz aparece como vinculada quando o relay identifica o jogador. O indicador de fala depende da chegada de áudio. O silêncio e o microfone em mudo podem aparecer como “sem fala”.
 
-Pressione **J** para reunir a dupla. Se exatamente um jogador confirmou o checkpoint compartilhado, o relay pede ao outro que carregue esse ponto. Aguarde a confirmação no painel. Durante uma tentativa em andamento, o relay evita repetir o pedido. Se as tentativas se esgotarem, **J** permite tentar de novo.
+Clique em **Reunir dupla** quando os dois jogadores estiverem conectados e houver um checkpoint compartilhado. Se exatamente um jogador confirmou o checkpoint, o relay pede ao outro que carregue esse ponto. O painel mostra o nome de quem confirmou a chegada. Se as tentativas se esgotarem, o botão permite tentar de novo.
 
 O cliente 2.2.0 informa o mapa ao entrar ou chegar a um checkpoint. Se os dois já confirmaram o mesmo checkpoint e o jogo não comunicou uma mudança de mapa, o painel pode mostrar os dois no mesmo lugar mesmo que estejam separados. Nesse caso, a reunião manual não força um novo carregamento.
 
 ## Voz por proximidade
 
-Desde a versão 0.4.1-preview, os dois jogadores podem pressionar Enter no BAT para usar a voz automática ou escolher `N` para jogar sem voz. Na primeira execução, confirmem o nome exibido no OpenOL e façam a calibração em duas etapas. Fiquem em silêncio por 5 segundos e falem normalmente por 4 segundos. A versão anterior já registrou essas duas medidas e elas são reaproveitadas no mesmo microfone. O áudio da calibração fica apenas na memória local.
+A opção **Ativar voz por proximidade** vem marcada. Na primeira execução, confirmem o nome exibido no OpenOL e façam a calibração em duas etapas. Fiquem em silêncio por 5 segundos e falem normalmente por 4 segundos. As medidas são reaproveitadas no mesmo microfone. O áudio da calibração fica apenas na memória local.
 
 | Controles | Ação |
 |---|---|
@@ -44,7 +44,7 @@ Desde a versão 0.4.1-preview, os dois jogadores podem pressionar Enter no BAT p
 | T, na janela de voz | Digitar um limiar de -90 a -1 dBFS ou `A` para voltar ao automático. |
 | C, na janela de voz | Recalibrar o microfone. |
 | N, na janela de voz | Corrigir o nome do jogador. |
-| V, na janela do BAT | Reabrir a voz se ela tiver sido fechada. |
+| **Abrir voz**, na janela do Duo | Reabrir a voz se ela tiver sido fechada. |
 
 O limiar é salvo no perfil local. Se o microfone captar demais o ambiente, subam o limiar de -40 para -35 dBFS. Para captar uma voz mais baixa, reduzam para -45 dBFS. A intensidade é estimada em relação à voz normal. Os alcances iniciais são 2 m (sussurro), 8 m (conversa), 15 m (voz alta) e 25 m (grito). O volume diminui com a distância e o áudio muda de lado de acordo com a posição do parceiro. Usem fones para evitar retorno de áudio pelo microfone.
 
