@@ -720,10 +720,19 @@ void server_disconnect(Server *s, Player *p) {
         Room *room = &s->rooms[room_idx];
         Player *node = sim_node(s, room_idx);
         server_clear_room_snapshots(s, room_idx);
-        room->world_persist[0] = '\0';
-        room->world_cp[0] = '\0';
-        room->checkpoint_count = 0;
-        room->manual_load = 0;
+        // In Duo the launcher stays alive while both players return to the menu.
+        // Preserve only the recovery destination, never the old world snapshots.
+        if (s->panel_id[0] && room->world_cp[0] && strcmp(room->code, "PUBLIC") == 0) {
+            room->manual_load = 1;
+            if (++room->epoch == 0) room->epoch = 1;
+            server_log(s, "Room '%s' waiting for reconnect: %s cp=%s epoch=%d",
+                       room->code, room->world_persist, room->world_cp, (int)room->epoch);
+        } else {
+            room->world_persist[0] = '\0';
+            room->world_cp[0] = '\0';
+            room->checkpoint_count = 0;
+            room->manual_load = 0;
+        }
         // The simulator waits for the next player's world.
         if (node) {
             node->in_world = 0;
@@ -1082,6 +1091,15 @@ static void session_clear_travel(Player *pl) {
 static void session_request_travel(Server *s, Player *pl, double now) {
     Room *room = &s->rooms[pl->room_idx];
     if (!room->world_persist[0]) return;
+    // A startup map with no checkpoint only identifies the lobby. Sending
+    // it as a travel destination can acknowledge the wrong campaign.
+    if (!room->world_cp[0] && !pl->is_sim) {
+        session_clear_travel(pl);
+        player_clear_world_snaps(pl);
+        pl->in_world = 0;
+        pl->checkpoint_index = 0;
+        return;
+    }
 
     if (pl->in_world || pl->travel_epoch != room->epoch ||
         pl->travel_checkpoint != room->checkpoint_count) {
@@ -1118,7 +1136,7 @@ static void session_wait_for_enter(Server *s, Player *pl, double now) {
     if (!room->world_persist[0]) return;
     if (pl->is_sim) {
         session_request_travel(s, pl, now);
-    } else if (server_room_player_count(s, pl->room_idx) > 1) {
+    } else if (room->world_cp[0] && server_room_player_count(s, pl->room_idx) > 1) {
         // Let the normal entry handshake finish first. A missing entry report
         // must not leave a connected guest stuck in the intro map indefinitely.
         pl->travel_epoch = room->epoch;
@@ -1247,9 +1265,16 @@ static void session_enter(Server *s, Player *pl, const char *data, int len) {
     same_persist = world_name_eq(persist, room->world_persist);
     same_checkpoint = world_name_eq(cp, room->world_cp);
     current_epoch = epoch == room->epoch;
-    // A late respawn from the previous world must not undo a manual load,
-    // including when the host is the only player left in the room.
-    if (room->manual_load && !pl->in_world && (!current_epoch || !same_persist || !same_checkpoint)) {
+    // The first real checkpoint can arrive via ENTER after spawning, before
+    // the engine reports a save. It supersedes the intro world for the duo.
+    if (room->world_persist[0] && !room->world_cp[0] && cp[0] && current_epoch) {
+        session_begin_world(s, pl->room_idx, pl, cp, persist);
+        return;
+    }
+    // A lone reconnecting player must follow the room, just like a second
+    // player. A fresh connection starts in the intro with an empty checkpoint.
+    if (room->world_cp[0] && !pl->in_world &&
+        (!same_persist || !same_checkpoint || (room->manual_load && !current_epoch))) {
         session_request_travel(s, pl, mono_now());
         return;
     }
@@ -1328,7 +1353,7 @@ static void session_checkpoint(Server *s, Player *pl, const char *data, int len)
     if (off != len || !cp[0] || !persist[0]) return;
 
     record_world_report(pl, cp, persist);
-    if (!world_name_eq(persist, room->world_persist)) {
+    if (!room->world_cp[0] || !world_name_eq(persist, room->world_persist)) {
         session_begin_world(s, pl->room_idx, pl, cp, persist);
         return;
     }

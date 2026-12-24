@@ -540,6 +540,73 @@ static void solo_restore_after_restart(void) {
     destroy_fixture(s);
 }
 
+static void intro_is_not_a_recovery_destination(int first) {
+    Server *s = fixture();
+    Room *room = &s->rooms[0];
+    Player *leader = &s->players[first], *partner = &s->players[1 - first];
+    room->world_cp[0] = '\0';
+    room->checkpoint_count = 0;
+    strcpy(room->world_persist, "DLC_Intro_Persistent");
+    enter(s, &s->players[1], 0, 0, "", "DLC_Intro_Persistent");
+    CHECK(partner->in_world && leader->in_world);
+    enter(s, leader, 7, 0, "Male_Chase", "male_persistent");
+    CHECK(room->epoch == 8 && strcmp(room->world_cp, "Male_Chase") == 0);
+    CHECK(leader->in_world && !partner->in_world);
+    CHECK(!find_packet(leader, SESS_TRAVEL));
+    expect_world_packet(partner, SESS_TRAVEL, room);
+    enter(s, partner, 8, 0, "Male_Chase", "male_persistent");
+    CHECK(partner->in_world && leader->in_world);
+    destroy_fixture(s);
+}
+
+static void empty_room_keeps_duo_destination(int first) {
+    Server *s = fixture();
+    Room *room = &s->rooms[0];
+    Player *leader = &s->players[first], *partner = &s->players[1 - first];
+    strcpy(room->code, "PUBLIC");
+    enter(s, &s->players[1], 7, 0, "Male_Chase", "male_persistent");
+    reach_checkpoint(s, &s->players[0], "Male_ChasePause", "male_persistent");
+    strcpy(s->panel_id, "0123456789abcdef0123456789abcdef");
+    server_disconnect(s, partner);
+    server_disconnect(s, leader);
+    CHECK(room->epoch == 8 && room->sim_owner == 0);
+    CHECK(strcmp(room->world_cp, "Male_ChasePause") == 0);
+    leader->used = 1;
+    leader->id = 1002;
+    session_wait_for_enter(s, leader, mono_now());
+    enter(s, leader, 0, 0, "", "DLC_Intro_Persistent");
+    CHECK(!leader->in_world && room->epoch == 8);
+    expect_world_packet(leader, SESS_TRAVEL, room);
+    enter(s, leader, 8, 0, "Male_ChasePause", "male_persistent");
+    CHECK(leader->in_world);
+    partner->used = 1;
+    partner->id = 1003;
+    enter(s, partner, 0, 0, "", "DLC_Intro_Persistent");
+    expect_world_packet(partner, SESS_TRAVEL, room);
+    enter(s, partner, 8, 0, "Male_ChasePause", "male_persistent");
+    CHECK(leader->in_world && partner->in_world);
+    CHECK(leader->checkpoint_index == partner->checkpoint_index);
+    CHECK(count_packets(leader, SESS_TRAVEL) == 1 && count_packets(partner, SESS_TRAVEL) == 1);
+    destroy_fixture(s);
+}
+
+static void do_not_send_empty_checkpoint(void) {
+    Server *s = fixture();
+    Room *room = &s->rooms[0];
+    room->world_cp[0] = '\0';
+    room->checkpoint_count = 0;
+    strcpy(room->world_persist, "DLC_Intro_Persistent");
+    Player *guest = &s->players[1];
+    session_wait_for_enter(s, guest, 100.0);
+    session_retry_travel(s, 130.0);
+    CHECK(!find_packet(guest, SESS_TRAVEL));
+    enter(s, guest, 0, 0, "", "Intro_Persistent");
+    CHECK(!find_packet(guest, SESS_TRAVEL));
+    reach_checkpoint(s, &s->players[0], "DLC_Lab_Start", "DLC_Lab_Persistent");
+    expect_world_packet(guest, SESS_TRAVEL, room);
+    destroy_fixture(s);
+}
+
 int main(void) {
     rejoin_at_different_checkpoint();
     rejoin_at_correct_checkpoint();
@@ -571,7 +638,12 @@ int main(void) {
     panel_reports_rejected_map_and_retries_stalled_travel();
     load_saved_checkpoint();
     solo_restore_after_restart();
+    intro_is_not_a_recovery_destination(0);
+    intro_is_not_a_recovery_destination(1);
+    empty_room_keeps_duo_destination(0);
+    empty_room_keeps_duo_destination(1);
+    do_not_send_empty_checkpoint();
     CHECK(ol_lane_for(CH_SESS, SESS_STATUS) == OL_LANE_STATE);
-    puts("PASS: 30 session, checkpoint, panel and manual reunion scenarios");
+    puts("PASS: 35 session, checkpoint, panel and manual reunion scenarios");
     return EXIT_SUCCESS;
 }
