@@ -16,6 +16,7 @@ Se aparecer o aviso de sala restrita a convidados, o anfitrião precisa encerrar
 
 | Versão | Melhoria |
 |---|---|
+| 0.6.1-preview | O relay preserva o destino quando os dois saem e evita redirecionar a dupla para a tela inicial sem checkpoint. |
 | 0.6.0-preview | Ganho do microfone, volume da voz recebida e carregamento de checkpoints registrados pelo anfitrião. |
 | 0.5.0-preview | Painel de conexão ao vivo e reunião manual no checkpoint compartilhado. |
 | 0.4.1-preview | Voz automática por sensibilidade, calibração em duas etapas e limiar manual. |
@@ -23,7 +24,7 @@ Se aparecer o aviso de sala restrita a convidados, o anfitrião precisa encerrar
 | 0.3.0-preview | Checkpoint compartilhado. Quem morrer ou reconectar retorna ao último checkpoint válido da dupla. O jogador que continua vivo permanece na partida. |
 | 0.2.0-preview | Tentativas automáticas de ressincronização após uma reconexão. |
 
-O checkpoint ativo fica na memória do relay enquanto a sala está aberta. A partir da versão 0.6.0, o Duo mantém também uma lista local de checkpoints visitados. Um jogador que ainda está alcançando o checkpoint atual não pode fazer o progresso da dupla voltar a um ponto anterior. A detecção de mundos divergentes durante uma conexão silenciosa exige o cliente compilado a partir da branch `feature/automatic-resync`.
+No Duo 0.6.1, o checkpoint ativo permanece na memória enquanto a janela do anfitrião mantém o relay aberto, mesmo se os dois voltarem ao menu. Para retomar, usem **Multiplayer > Connect**. Se o anfitrião encerrar a partida no Duo, a nova sala começa sem destino ativo. Use **Carregar checkpoint** para retomar um ponto salvo. A partir da versão 0.6.0, o Duo mantém também uma lista local de checkpoints visitados. Um jogador que ainda está alcançando o checkpoint atual não pode fazer o progresso da dupla voltar a um ponto anterior. A detecção de mundos divergentes durante uma conexão silenciosa exige o cliente compilado a partir da branch `feature/automatic-resync`.
 
 O BAT consulta `release.json` ao iniciar, baixa a versão mais recente e verifica o SHA-256. Para voltar a uma versão anterior, escolha-a em **Versão do relay** na aba **Criar partida**. O painel de conexão está disponível a partir do relay 0.5.0.
 

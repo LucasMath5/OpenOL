@@ -17,9 +17,9 @@ $releaseVersion = '2.2.0'
 $releaseUrl = 'https://github.com/ShyKiss/OpenOL/releases/download/2.2.0/OpenOL.zip'
 $releaseSha256 = '307B3B3834F6EFBBA940440133D1CF19ED68FF2C32E585A6CE95CC407A5C8DA9'
 $expectedFileCount = 194
-$duoVersion = '0.6.0-preview'
+$duoVersion = '0.6.1-preview'
 $duoUrl = 'https://raw.githubusercontent.com/LucasMath5/OpenOL/duo-launcher/duo'
-$relaySha256 = '8A934484C95E013849F336B37DF7CC4E8EFD9B7CA691C650F745E615E4A04C71'
+$relaySha256 = 'DA2098578FFD19C3C972F611267F3F96AAD507C28A3772B942F7C7C95E92A8C3'
 $voiceSha256 = 'FE37F87902C2B55F2C7669BEAC4368A5F137725BD03FEFDE22AAA242737CED49'
 $portholeVersion = '4.0.0'
 $portholeUrl = 'https://github.com/SeStudio/porthole/releases/download/v4.0.0/porthole-4.0.0-windows-x86_64.zip'
@@ -345,6 +345,13 @@ function Get-DuoRelease {
         voiceFile = "OpenOL_Duo_Voice-v$duoVersion.exe"
         voiceSha256 = $voiceSha256
         previous = @([pscustomobject]@{
+            version = '0.6.0-preview'
+            clientVersion = '2.2.0'
+            relayFile = 'OpenOL_Relay-duo-v0.6.0-preview.exe'
+            relaySha256 = '8A934484C95E013849F336B37DF7CC4E8EFD9B7CA691C650F745E615E4A04C71'
+            voiceFile = 'OpenOL_Duo_Voice-v0.6.0-preview.exe'
+            voiceSha256 = $voiceSha256
+        }, [pscustomobject]@{
             version = '0.5.0-preview'
             clientVersion = '2.2.0'
             relayFile = 'OpenOL_Relay-duo-v0.5.0-preview.exe'
