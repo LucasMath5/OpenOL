@@ -17,10 +17,10 @@ $releaseVersion = '2.2.0'
 $releaseUrl = 'https://github.com/ShyKiss/OpenOL/releases/download/2.2.0/OpenOL.zip'
 $releaseSha256 = '307B3B3834F6EFBBA940440133D1CF19ED68FF2C32E585A6CE95CC407A5C8DA9'
 $expectedFileCount = 194
-$duoVersion = '0.6.1-preview'
+$duoVersion = '0.7.0-preview'
 $duoUrl = 'https://raw.githubusercontent.com/LucasMath5/OpenOL/duo-launcher/duo'
-$relaySha256 = 'DA2098578FFD19C3C972F611267F3F96AAD507C28A3772B942F7C7C95E92A8C3'
-$voiceSha256 = 'FE37F87902C2B55F2C7669BEAC4368A5F137725BD03FEFDE22AAA242737CED49'
+$relaySha256 = '439D0F273CA8122801675DA96A130AEBA0D6291547128F8AE1169DF189695919'
+$voiceSha256 = 'F40CF1F9018C5D236CC235C98CCCADB901AD79409C28C125788D72E092676367'
 $portholeVersion = '4.0.0'
 $portholeUrl = 'https://github.com/SeStudio/porthole/releases/download/v4.0.0/porthole-4.0.0-windows-x86_64.zip'
 $portholeSha256 = 'FA50EED325F46EBBC5DF94A96609153A6EF94A29CE2E1E2FE1D48F033F4C49DA'
@@ -345,12 +345,19 @@ function Get-DuoRelease {
         voiceFile = "OpenOL_Duo_Voice-v$duoVersion.exe"
         voiceSha256 = $voiceSha256
         previous = @([pscustomobject]@{
+            version = '0.6.1-preview'
+            clientVersion = '2.2.0'
+            relayFile = 'OpenOL_Relay-duo-v0.6.1-preview.exe'
+            relaySha256 = 'DA2098578FFD19C3C972F611267F3F96AAD507C28A3772B942F7C7C95E92A8C3'
+            voiceFile = 'OpenOL_Duo_Voice-v0.6.1-preview.exe'
+            voiceSha256 = 'FE37F87902C2B55F2C7669BEAC4368A5F137725BD03FEFDE22AAA242737CED49'
+        }, [pscustomobject]@{
             version = '0.6.0-preview'
             clientVersion = '2.2.0'
             relayFile = 'OpenOL_Relay-duo-v0.6.0-preview.exe'
             relaySha256 = '8A934484C95E013849F336B37DF7CC4E8EFD9B7CA691C650F745E615E4A04C71'
             voiceFile = 'OpenOL_Duo_Voice-v0.6.0-preview.exe'
-            voiceSha256 = $voiceSha256
+            voiceSha256 = 'FE37F87902C2B55F2C7669BEAC4368A5F137725BD03FEFDE22AAA242737CED49'
         }, [pscustomobject]@{
             version = '0.5.0-preview'
             clientVersion = '2.2.0'
@@ -609,6 +616,26 @@ function Start-DuoVoiceApp([object]$Release) {
     } finally { $env:OPENOL_VOICE_NAME = $savedName }
 }
 
+function Invoke-DuoFollow([object]$Release) {
+    $exe = Get-DuoVoiceApp $Release
+    try {
+        $process = Start-Process -FilePath $exe -ArgumentList '--follow' -WorkingDirectory (Split-Path -Parent $exe) -WindowStyle Hidden -PassThru -Wait
+    } catch { throw (Get-DuoLaunchError $exe $_) }
+    try {
+        switch ($process.ExitCode) {
+            1 { return 'Pedido enviado. Aguarde o carregamento no Outlast.' }
+            2 { return 'O jogo já recebeu o pedido. Aguarde o carregamento.' }
+            3 { return 'Os dois informaram o mesmo checkpoint. O jogo pode ignorar uma nova carga.' }
+            4 { return 'Entre pelo Multiplayer com o mesmo nome que aparece no Duo.' }
+            5 { return 'Aguardando os dois jogadores na mesma sala do Multiplayer.' }
+            6 { return 'Seu parceiro ainda não está em um mundo ativo. Aguarde a entrada dele.' }
+            7 { return 'O parceiro entrou no mundo, mas ainda não informou um checkpoint.' }
+            8 { return 'A conexão está ocupada. Tente novamente em alguns segundos.' }
+            default { return 'O relay não respondeu. Confirme que o anfitrião está usando o Duo 0.7.0 ou mais recente.' }
+        }
+    } finally { $process.Dispose() }
+}
+
 function Test-PortBound {
     $socket = [Net.Sockets.UdpClient]::new()
     try {
@@ -860,6 +887,8 @@ function Invoke-Duo([object]$Action) {
     $duo.Result = ''
     $duo.Target = $null
     $duo.LoadingCheckpoint = $null
+    $duo.CanFollow = [version]($voiceRelease.version -replace '-preview$', '') -ge [version]'0.7.0'
+    $duo.FollowBusy = $false
     $duo.HasMixer = $wantVoice -and [version]($voiceRelease.version -replace '-preview$', '') -ge [version]'0.6.0'
     $duo.VoiceState = if ($wantVoice) { 'Iniciando…' } else { 'Desligada' }
     $tunnel = $null
@@ -924,6 +953,11 @@ function Invoke-Duo([object]$Action) {
             $command = ''
             [void]$duo.Commands.TryDequeue([ref]$command)
             if ($command -eq 'Game') { Open-Game }
+            if ($command -eq 'Follow' -and $duo.CanFollow) {
+                try { $duo.Status = Invoke-DuoFollow $voiceRelease }
+                catch { $duo.Status = $_.Exception.Message; $duo.Failed = $true }
+                finally { $duo.FollowBusy = $false }
+            }
             if ($wantVoice -and $voiceProcess -and $voiceProcess.HasExited) {
                 $duo.VoiceState = 'Janela de voz fechada'
             }
@@ -1096,6 +1130,8 @@ function Show-DuoSession {
     $ui.LocalState.Text = "$connection   ·   $($ui.PlayerName.Text.Trim())   ·   $($state.VoiceState)"
     if ($state.Stop) { $ui.Status.Text = 'Encerrando a partida…' }
     $ui.StopButton.IsEnabled = -not $state.Stop
+    $ui.FollowButton.Visibility = if ($state.CanFollow) { 'Visible' } else { 'Collapsed' }
+    $ui.FollowButton.IsEnabled = -not $state.FollowBusy -and -not $state.Stop -and -not $state.LoadingCheckpoint
     if (-not $state.HasPanel) { return }
     $panel = $state.Panel
     $players = @($panel.Players | Where-Object { $_ })
@@ -1399,7 +1435,10 @@ function Show-DuoWindow {
           </UniformGrid>
           <TextBlock x:Name="MixWarning" Foreground="#FFAC98"/>
         </StackPanel>
-        <TextBlock x:Name="LocalState" Margin="0,18,0,0" Style="{StaticResource Hint}"/>
+        <DockPanel Margin="0,18,0,0">
+          <Button x:Name="FollowButton" DockPanel.Dock="Right" Content="Entrar no mundo do parceiro" Style="{StaticResource Main}" Margin="12,0,0,0" Visibility="Collapsed"/>
+          <TextBlock x:Name="LocalState" Style="{StaticResource Hint}"/>
+        </DockPanel>
         <DockPanel Margin="0,18,0,0">
           <Button x:Name="StopButton" DockPanel.Dock="Right" Content="Encerrar partida"/>
           <Button x:Name="OpenGameButton" DockPanel.Dock="Left" Content="Abrir Outlast"/>
@@ -1460,6 +1499,13 @@ function Show-DuoWindow {
     $ui.Reunite.Add_Click({
         $state.Result = 'Enviando o pedido ao relay…'
         $state.Commands.Enqueue('J')
+    })
+    $ui.FollowButton.Add_Click({
+        if ($state.Phase -ne 'Playing' -or $state.FollowBusy) { return }
+        $state.Failed = $false
+        $state.FollowBusy = $true
+        $state.Status = 'Consultando o mundo do parceiro…'
+        $state.Commands.Enqueue('Follow')
     })
     $ui.OpenGameButton.Add_Click({ $state.Commands.Enqueue('Game') })
     $ui.VoiceButton.Add_Click({ $state.Commands.Enqueue('Voice') })

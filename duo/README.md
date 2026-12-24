@@ -16,6 +16,7 @@ Se aparecer o aviso de sala restrita a convidados, o anfitrião precisa encerrar
 
 | Versão | Melhoria |
 |---|---|
+| 0.7.0-preview | Entrada no mundo do parceiro pelos dois jogadores e prioridade ao jogador que permaneceu na partida. |
 | 0.6.1-preview | O relay preserva o destino quando os dois saem e evita redirecionar a dupla para a tela inicial sem checkpoint. |
 | 0.6.0-preview | Ganho do microfone, volume da voz recebida e carregamento de checkpoints registrados pelo anfitrião. |
 | 0.5.0-preview | Painel de conexão ao vivo e reunião manual no checkpoint compartilhado. |
@@ -37,6 +38,12 @@ O painel mostra o mapa e o checkpoint da sala, o último mapa e checkpoint infor
 Clique em **Reunir dupla** quando os dois jogadores estiverem conectados e houver um checkpoint compartilhado. Se exatamente um jogador confirmou o checkpoint, o relay pede ao outro que carregue esse ponto. O painel mostra o nome de quem confirmou a chegada. Se as tentativas se esgotarem, o botão permite tentar de novo.
 
 O cliente 2.2.0 informa o mapa ao entrar ou chegar a um checkpoint. Se os dois já confirmaram o mesmo checkpoint e o jogo não comunicou uma mudança de mapa, o painel pode mostrar os dois no mesmo lugar mesmo que estejam separados. Nesse caso, a reunião manual não força um novo carregamento.
+
+## Entrar no mundo do parceiro
+
+Com o anfitrião usando o Duo 0.7.0 ou mais recente, o relay prioriza o último checkpoint confirmado pelo jogador que permaneceu na partida. Isso vale para o convidado e para o anfitrião. Após entrar pelo **Multiplayer > Connect**, clique em **Entrar no mundo do parceiro** na sua janela do Duo para pedir o carregamento manual. Quem clica precisa usar o BAT atualizado. O recurso funciona com a voz desligada.
+
+O parceiro precisa estar em um mundo ativo e ter informado um checkpoint. O pedido carrega esse ponto para quem clicou. Se o jogo já informou o mesmo checkpoint para os dois jogadores, ele pode ignorar uma nova carga. A posição exata do parceiro não está disponível como destino de teleporte.
 
 ## Carregar checkpoint
 
