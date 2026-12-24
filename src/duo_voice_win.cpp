@@ -123,17 +123,33 @@ public:
     }
 };
 
+// The launcher updates this file locally. Keep the last valid pair if a
+// replacement is in progress or a setting is outside the supported range.
+struct VoiceMix {
+    float input = 1.f;
+    float output = 1.f;
+    void reload() {
+        std::ifstream file("voice-mix.txt");
+        int mic, speakers;
+        if (file >> mic >> speakers && mic >= 0 && mic <= 200 && speakers >= 0 && speakers <= 200) {
+            input = mic / 100.f;
+            output = speakers / 100.f;
+        }
+    }
+};
+
 // Short jitter buffer for an unreliable voice stream. Missing frames become
 // silence; a long pause resets the buffer rather than replaying stale speech.
 class VoicePlayback {
     struct Entry { bool valid = false; uint16_t sequence = 0; StereoFrame audio{}; };
     std::array<Entry, 16> entries_{};
     Playback &output_;
+    const VoiceMix &mix_;
     uint16_t expected_ = 0;
     double due_ = 0.0, last_ = 0.0;
     bool playing_ = false;
 public:
-    explicit VoicePlayback(Playback &output) : output_(output) {}
+    VoicePlayback(Playback &output, const VoiceMix &mix) : output_(output), mix_(mix) {}
     void reset() { playing_ = false; for (auto &e : entries_) e.valid = false; }
     void push(const uint8_t *data, int len, double now) {
         if (len != DV_AUDIO_SIZE || !dv_radius(data[3])) return;
@@ -167,6 +183,7 @@ public:
         StereoFrame silence{};
         auto &entry = entries_[expected_ % entries_.size()];
         if (entry.valid && entry.sequence == expected_) {
+            for (auto &sample : entry.audio) sample = dv_scale_sample(sample, mix_.output);
             output_.play(entry.audio);
             entry.valid = false;
         } else output_.play(silence);
@@ -495,7 +512,8 @@ int main(int argc, char **argv) {
         if (!loaded || profile.device != input.device()) {
             if (!calibrate(input, profile)) return 0;
         }
-        VoicePlayback jitter(output);
+        VoiceMix mix;
+        VoicePlayback jitter(output, mix);
         VoiceClient voice(jitter);
         if (!voice.open()) throw std::runtime_error("Nao foi possivel abrir a conexao local de voz.");
         voice.set_name(profile.nick);
@@ -506,8 +524,13 @@ int main(int argc, char **argv) {
         DvFilter filter{};
         uint16_t sequence = 0;
         unsigned displayed_level = 0;
-        double next_display = 0.0;
+        double next_display = 0.0, next_mix = 0.0;
         while (true) {
+            const double now = seconds();
+            if (now >= next_mix) {
+                mix.reload();
+                next_mix = now + 0.2;
+            }
             bool f8 = (GetAsyncKeyState(VK_F8) & 0x8000) != 0;
             if (f8 && !f8_before) {
                 muted = !muted;
@@ -541,10 +564,13 @@ int main(int argc, char **argv) {
             if (input.read(frame)) {
                 ++sequence;
                 dv_filter_frame(&filter, frame.data());
-                if (!muted) {
+                if (!muted && mix.input > 0.f) {
                     const float db = dv_dbfs(frame.data());
                     unsigned level = dv_gate(&gate, dv_classify(&profile.calibration, db));
-                    if (level) voice.frame(frame, sequence, level);
+                    if (level) {
+                        for (auto &sample : frame) sample = dv_scale_sample(sample, mix.input);
+                        voice.frame(frame, sequence, level);
+                    }
                     if (level != displayed_level && seconds() >= next_display) {
                         static const char *labels[] = {"silencio", "sussurro", "normal", "voz alta", "grito"};
                         std::cout << "Ruido: " << labels[level] << " (" << (int)db << " dBFS) | alcance: " << dv_radius(level) / 100.f << " m\n";

@@ -10,6 +10,15 @@ typedef struct {
 
 typedef struct { float previous_input, previous_output; } DvFilter;
 
+/* Local gain is applied after classification, independently of microphone
+ * calibration and distance. Saturation prevents loud samples wrapping sign. */
+static inline int16_t dv_scale_sample(float sample, float gain) {
+    const float value = sample * gain;
+    if (value >= 32767.f) return 32767;
+    if (value <= -32768.f) return -32768;
+    return (int16_t)value;
+}
+
 /* Remove DC and low-frequency rumble before measuring/sending the voice. */
 static inline void dv_filter_frame(DvFilter *f, int16_t *samples) {
     for (int i = 0; i < DV_SAMPLES; i++) {

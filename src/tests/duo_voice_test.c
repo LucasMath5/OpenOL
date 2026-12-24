@@ -5,6 +5,12 @@
 #define CHECK(c) do { if (!(c)) { fprintf(stderr, "FAIL %d: %s\n", __LINE__, #c); exit(1); } } while (0)
 
 static void calibration_and_spatial(void) {
+    CHECK(dv_scale_sample(14000, 0.f) == 0);
+    CHECK(dv_scale_sample(-14000, 0.5f) == -7000);
+    CHECK(dv_scale_sample(14000, 1.f) == 14000);
+    CHECK(dv_scale_sample(14000, 2.f) == 28000);
+    CHECK(dv_scale_sample(20000, 2.f) == 32767);
+    CHECK(dv_scale_sample(-20000, 2.f) == -32768);
     DvCalibration c = {-65.f, -22.f, 0.f};
     CHECK(dv_calibration_valid(&c));
     CHECK(!dv_calibration_valid(&(DvCalibration){-40.f, -35.f, 0.f}));
