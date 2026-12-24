@@ -196,6 +196,8 @@ static void encrypted_duo_voice(void) {
     for (int i = 4; i < DV_FRAME_SIZE; i++) frame[i] = (uint8_t)i;
     send_message(&a, frame, sizeof(frame));
     CHECK(has_noise(&s->players[0], 2, 1000));
+    CHECK(strcmp(duo_voice_status(s, &s->players[0], mono_now()), "falando") == 0);
+    CHECK(strcmp(duo_voice_status(s, &s->players[1], mono_now()), "vinculada, sem fala") == 0);
     CHECK(s->players[1].conn.state_len == 0);
     voice_poll(s); receive_transport(&b);
     CHECK(b.audio_count == 1 && b.audio[4] == 255 && (int8_t)b.audio[5] == 127);

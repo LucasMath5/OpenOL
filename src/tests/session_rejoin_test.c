@@ -450,6 +450,51 @@ static void between_maps_the_shared_checkpoint_history_is_replaced(void) {
     destroy_fixture(s);
 }
 
+static void manual_reunion(int leader_index) {
+    Server *s = fixture();
+    Room *room = &s->rooms[0];
+    Player *leader = &s->players[leader_index], *lagging = &s->players[1 - leader_index];
+    enter(s, &s->players[1], 7, 0, "Male_Chase", "male_persistent");
+    duo_reunite(s, room, leader, lagging, mono_now());
+    CHECK(!find_packet(leader, SESS_TRAVEL) && !find_packet(lagging, SESS_TRAVEL));
+    reach_checkpoint(s, leader, "Male_Exit", "male_persistent");
+    CHECK(strcmp(leader->reported_cp, "Male_Exit") == 0);
+    duo_reunite(s, room, leader, lagging, mono_now());
+    CHECK(leader->in_world && !lagging->in_world);
+    CHECK(room->epoch == 7 && room->sim_owner == leader->id);
+    CHECK(!find_packet(leader, SESS_TRAVEL));
+    expect_world_packet(lagging, SESS_TRAVEL, room);
+    duo_reunite(s, room, leader, lagging, mono_now());
+    CHECK(count_packets(lagging, SESS_TRAVEL) == 1);
+    enter(s, lagging, 7, 0, "Male_Exit", "male_persistent");
+    CHECK(lagging->in_world && lagging->checkpoint_index == room->checkpoint_count);
+    destroy_fixture(s);
+}
+
+static void panel_reports_rejected_map_and_retries_stalled_travel(void) {
+    Server *s = fixture();
+    Room *room = &s->rooms[0];
+    Player *guest = &s->players[1];
+    strcpy(room->code, "PUBLIC");
+    strcpy(guest->nick, "Guest\nName");
+    enter(s, guest, 7, 0, "Sewer_Start", "sewer_persistent");
+    FILE *output = tmpfile();
+    CHECK(output != NULL);
+    duo_panel(s, output, 0, mono_now());
+    rewind(output);
+    char text[2048] = {0};
+    CHECK(fread(text, 1, sizeof(text) - 1, output) > 0);
+    fclose(output);
+    CHECK(strstr(text, "Guest?Name") && strstr(text, "sewer_persistent"));
+    CHECK(strstr(text, "Male_Chase") && strstr(text, "Sewer_Start"));
+    CHECK(count_packets(guest, SESS_TRAVEL) == 1);
+    guest->travel_attempts = SESSION_TRAVEL_MAX_ATTEMPTS;
+    guest->travel_retry_at = 0;
+    duo_reunite(s, room, &s->players[0], guest, mono_now());
+    CHECK(guest->travel_attempts == 1 && count_packets(guest, SESS_TRAVEL) == 2);
+    destroy_fixture(s);
+}
+
 int main(void) {
     rejoin_at_different_checkpoint();
     rejoin_at_correct_checkpoint();
@@ -476,7 +521,10 @@ int main(void) {
     explicit_solo_reset_starts_new_checkpoint_history();
     empty_checkpoint_and_simulator_cannot_advance_room();
     between_maps_the_shared_checkpoint_history_is_replaced();
+    manual_reunion(0);
+    manual_reunion(1);
+    panel_reports_rejected_map_and_retries_stalled_travel();
     CHECK(ol_lane_for(CH_SESS, SESS_STATUS) == OL_LANE_STATE);
-    puts("PASS: 25 session-rejoin, automatic-resync and shared-checkpoint regression scenarios");
+    puts("PASS: 28 session, checkpoint, panel and manual reunion scenarios");
     return EXIT_SUCCESS;
 }

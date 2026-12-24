@@ -334,6 +334,10 @@ typedef struct {
     int      travel_attempts;     // application-level travel requests already sent
     double   travel_retry_at;     // monotonic deadline, 0 when no retry is scheduled
     int      world_mismatches;    // consecutive status reports from the wrong world
+    // Last report from this client, even if the room refused the requested world.
+    char     reported_map[MAX_WORLD_NAME];
+    char     reported_cp[MAX_WORLD_NAME];
+    double   reported_at;
     uint8_t  hs_client_pub[32];   // key of the handshake behind this session
     uint8_t  hs_session_pub[32];  // repeated if the client did not hear the answer
     // Hero checks: last accepted state.
@@ -362,6 +366,7 @@ typedef struct {
     int      player_id;
     double   last_seen;
     double   next_noise_at;
+    double   last_voice_at;
     double   frame_credit;
     double   frame_rate_at;
     int      pending_close;
@@ -396,6 +401,8 @@ typedef struct {
     Player         players[MAX_CLIENTS];
     DuoVoicePeer   voice_peers[DV_MAX_PEERS];
     int            voice_enabled;
+    char           panel_id[33];  // local launcher session, never sent over UDP
+    double         panel_poll_at;
     int            n_players;     // used slots (may have holes)
     DoorSnapshot    doors[MAX_DOOR_SNAPSHOTS];
     PushSnapshot    pushables[MAX_PUSH_SNAPSHOTS];

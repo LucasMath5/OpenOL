@@ -1059,6 +1059,8 @@ static void session_request_travel(Server *s, Player *pl, double now) {
 
 static void session_wait_for_enter(Server *s, Player *pl, double now) {
     Room *room = &s->rooms[pl->room_idx];
+    pl->reported_at = 0.0;
+    pl->hero_known = 0;
     session_clear_travel(pl);
     player_clear_world_snaps(pl);
     pl->in_world = 0;
@@ -1147,6 +1149,12 @@ static void session_new_world(Server *s, Player *pl, const char *cp, const char 
     session_join(s, pl);
 }
 
+static void record_world_report(Player *pl, const char *cp, const char *persist) {
+    strcpy(pl->reported_cp, cp);
+    strcpy(pl->reported_map, persist);
+    pl->reported_at = mono_now();
+}
+
 static void session_enter(Server *s, Player *pl, const char *data, int len) {
     Room *room = &s->rooms[pl->room_idx];
     char cp[MAX_WORLD_NAME], persist[MAX_WORLD_NAME];
@@ -1163,6 +1171,7 @@ static void session_enter(Server *s, Player *pl, const char *data, int len) {
     off = read_world_str(data, len, off, persist);
     if (off != len || !persist[0]) return;
 
+    record_world_report(pl, cp, persist);
     // The simulator follows the players and never changes the world for them.
     if (pl->is_sim) {
         if (!room->world_persist[0]) return;
@@ -1225,6 +1234,7 @@ static void session_status(Server *s, Player *pl, const char *data, int len) {
     off = read_world_str(data, len, off, persist);
     if (off != len || !persist[0]) return;
 
+    record_world_report(pl, cp, persist);
     if (epoch == room->epoch && world_name_eq(persist, room->world_persist)) {
         pl->world_mismatches = 0;
         if (pl->in_world) return; // different progress within one map is normal
@@ -1248,6 +1258,7 @@ static void session_checkpoint(Server *s, Player *pl, const char *data, int len)
     off = read_world_str(data, len, off, persist);
     if (off != len || !cp[0] || !persist[0]) return;
 
+    record_world_report(pl, cp, persist);
     if (!world_name_eq(persist, room->world_persist)) {
         session_new_world(s, pl, cp, persist);
         return;
@@ -2191,6 +2202,114 @@ static int voice_in_world(const Player *p, double now) {
     return p && p->in_world && p->hero_known && p->hero_health > 0 && now - p->hero_time < 2.0;
 }
 
+// Only the local launcher can ask for a reunion. The destination always comes
+// from the room, and exactly one player must already be there.
+static const char *duo_reunite(Server *s, Room *room, Player *a, Player *b, double now) {
+    if (!room->world_cp[0]) return "Aguardando o primeiro checkpoint compartilhado.";
+    int a_ready = a->in_world && a->checkpoint_index == room->checkpoint_count;
+    int b_ready = b->in_world && b->checkpoint_index == room->checkpoint_count;
+    if (a_ready && b_ready)
+        return "Os dois confirmaram o mesmo checkpoint. O jogo pode ignorar uma nova carga.";
+    if (!a_ready && !b_ready) return "Aguardando um jogador confirmar o checkpoint da sala.";
+
+    Player *target = a_ready ? b : a;
+    if (target->travel_attempts && target->travel_retry_at > now &&
+        target->travel_epoch == room->epoch && target->travel_checkpoint == room->checkpoint_count)
+        return "Ja existe um pedido de reuniao. Aguardando resposta do jogo.";
+    if (ol_conn_reliable_room(&target->conn) == 0)
+        return "Conexao ocupada. Tente de novo em alguns segundos.";
+
+    // Release the departing player's locks and AI authority before loading.
+    if (target->in_world) session_leave(s, target);
+    session_clear_travel(target);
+    session_request_travel(s, target, now);
+    return "Pedido enviado ao jogador atrasado. Pressione P para conferir a chegada.";
+}
+
+static const char *duo_voice_status(Server *s, Player *p, double now) {
+    if (!s->voice_enabled) return "desligada";
+    for (int i = 0; i < DV_MAX_PEERS; i++) {
+        DuoVoicePeer *peer = &s->voice_peers[i];
+        if (!peer->used || voice_bound_player(s, peer) != p) continue;
+        if (!voice_in_world(p, now)) return "vinculada, aguardando personagem";
+        if (peer->last_voice_at > 0 && now - peer->last_voice_at < 1.0) return "falando";
+        return "vinculada, sem fala";
+    }
+    return "sem vinculo";
+}
+
+// Keep names and map labels from remote clients on a single console line.
+static void panel_label(FILE *out, const char *text) {
+    if (!*text) fputs("-", out);
+    for (; *text; text++)
+        fputc(*text >= 32 && *text <= 126 ? *text : '?', out);
+}
+
+static void duo_panel(Server *s, FILE *out, int reunite, double now) {
+    Room *room = server_find_room(s, "PUBLIC");
+    if (!room) {
+        fputs("Sala PUBLIC indisponivel.\n", out);
+        return;
+    }
+    Player *pair[2] = {NULL, NULL};
+    int count = 0;
+    for (int i = 0; i < MAX_CLIENTS; i++) {
+        Player *p = &s->players[i];
+        if (!p->used || p->is_sim || p->room_idx != room - s->rooms) continue;
+        if (count < 2) pair[count] = p;
+        count++;
+    }
+    fprintf(out, "\nOpenOL Duo | PUBLIC | %d jogadores\nMapa da sala: ", count);
+    panel_label(out, room->world_persist);
+    fputs(" | Checkpoint compartilhado: ", out);
+    panel_label(out, room->world_cp);
+    fputc('\n', out);
+    if (count > 2) {
+        fputs("A reuniao exige exatamente dois jogadores.\n", out);
+        return;
+    }
+    if (reunite)
+        fprintf(out, "Reunir dupla: %s\n", count == 2 ? duo_reunite(s, room, pair[0], pair[1], now)
+                                                       : "Aguardando os dois jogadores na sala.");
+    for (int i = 0; i < count; i++) {
+        Player *p = pair[i];
+        const char *state = p->in_world ? (p->checkpoint_index == room->checkpoint_count
+            ? "no checkpoint da sala" : "atrasado") : "aguardando entrada";
+        if (!p->in_world && p->travel_attempts)
+            state = p->travel_retry_at > 0 ? "aguardando confirmacao" : "sem confirmacao";
+        panel_label(out, p->nick);
+        fprintf(out, " (#%d) | %s | Voz: %s\n", p->id, state, duo_voice_status(s, p, now));
+        fputs("  Ultimo mapa: ", out);
+        panel_label(out, p->reported_at ? p->reported_map : "");
+        fputs(" | Checkpoint: ", out);
+        panel_label(out, p->reported_at ? p->reported_cp : "");
+        if (p->reported_at) fprintf(out, " | Informado ha %.1fs", now - p->reported_at);
+        fprintf(out, "\n  Ultimo pacote: %.1fs | Personagem: ", now - p->last_seen);
+        if (p->hero_known && p->in_world) fprintf(out, "%.1fs atras", now - p->hero_time);
+        else fputs("sem dados", out);
+        fputc('\n', out);
+    }
+    if (!count) fputs("Aguardando conexao pelo Multiplayer.\n", out);
+}
+
+// A per-launch ID keeps old requests from reaching a new room. Publish a
+// complete reply only after closing the file, so the BAT never reads a prefix.
+static void duo_panel_poll(Server *s, double now) {
+    char request[64], temp[64], reply[64];
+    snprintf(request, sizeof(request), "duo-%s.request", s->panel_id);
+    FILE *in = fopen(request, "rb");
+    if (!in) return;
+    int command = fgetc(in);
+    fclose(in);
+    if (remove(request) != 0 || (command != 'P' && command != 'J')) return;
+    snprintf(temp, sizeof(temp), "duo-%s.tmp", s->panel_id);
+    snprintf(reply, sizeof(reply), "duo-%s.reply", s->panel_id);
+    FILE *out = fopen(temp, "wb");
+    if (!out) return;
+    duo_panel(s, out, command == 'J', now);
+    if (fclose(out) == 0) rename(temp, reply);
+}
+
 static void voice_noise(Server *s, DuoVoicePeer *peer, const Player *source, unsigned level, double now) {
     if (now < peer->next_noise_at) return;
     Room *room = &s->rooms[source->room_idx];
@@ -2216,6 +2335,7 @@ static void voice_frame(Server *s, DuoVoicePeer *peer, const uint8_t *data, int 
     peer->frame_credit -= 1.0;
     Player *source = voice_bound_player(s, peer);
     if (!voice_in_world(source, now)) return;
+    peer->last_voice_at = now;
     voice_noise(s, peer, source, data[3], now);
     for (int i = 0; i < DV_MAX_PEERS; i++) {
         DuoVoicePeer *other = &s->voice_peers[i];
@@ -2435,6 +2555,12 @@ void server_init(Server *s, uint16_t port, const char *name, const char *bind_ip
         const char *voice = getenv("OPENOL_DUO_VOICE");
         s->voice_enabled = voice && strcmp(voice, "1") == 0 && strcmp(s->bind_ip, "127.0.0.1") == 0;
     }
+#ifndef OPENOL_EMBEDDED
+    const char *panel = getenv("OPENOL_DUO_PANEL");
+    if (panel && strcmp(s->bind_ip, "127.0.0.1") == 0 &&
+        strlen(panel) == 32 && strspn(panel, "0123456789abcdef") == 32)
+        strcpy(s->panel_id, panel);
+#endif
 
     s->sock = socket(AF_INET, SOCK_DGRAM, 0);
     if (s->sock == INVALID_SOCK) {
@@ -2528,7 +2654,12 @@ void server_poll(Server *s) {
 
     run_heartbeat(s);
     run_timeout(s);
-    session_retry_travel(s, mono_now());
+    double now = mono_now();
+    session_retry_travel(s, now);
+    if (s->panel_id[0] && now >= s->panel_poll_at) {
+        s->panel_poll_at = now + 0.1;
+        duo_panel_poll(s, now);
+    }
     log_stats(s);
     server_drain_snaps(s);
     flush_players(s);
