@@ -22,9 +22,9 @@ $releaseVersion = '2.2.0'
 $releaseUrl = 'https://github.com/ShyKiss/OpenOL/releases/download/2.2.0/OpenOL.zip'
 $releaseSha256 = '307B3B3834F6EFBBA940440133D1CF19ED68FF2C32E585A6CE95CC407A5C8DA9'
 $expectedFileCount = 194
-$duoVersion = '0.4.1-preview'
+$duoVersion = '0.5.0-preview'
 $duoUrl = 'https://raw.githubusercontent.com/LucasMath5/OpenOL/duo-launcher/duo'
-$relaySha256 = '162EA5AE43F8F657552D3DCB7581393B0A807F7BCA98AE6A853A015E75352621'
+$relaySha256 = '67F59070A6D4065C7AB1BEB265A49995AB6D2D73816BC7794FBD3E832C66EF58'
 $voiceSha256 = '2D781EA6A4B9F8861A3E0D19CBB8CFE47E1A340FF172B95ABD29930CB84F7122'
 $portholeVersion = '4.0.0'
 $portholeUrl = 'https://github.com/SeStudio/porthole/releases/download/v4.0.0/porthole-4.0.0-windows-x86_64.zip'
@@ -311,10 +311,17 @@ function Get-DuoRelease {
         voiceFile = "OpenOL_Duo_Voice-v$duoVersion.exe"
         voiceSha256 = $voiceSha256
         previous = @([pscustomobject]@{
+            version = '0.4.1-preview'
+            clientVersion = '2.2.0'
+            relayFile = 'OpenOL_Relay-duo-v0.4.1-preview.exe'
+            relaySha256 = '162EA5AE43F8F657552D3DCB7581393B0A807F7BCA98AE6A853A015E75352621'
+            voiceFile = 'OpenOL_Duo_Voice-v0.4.1-preview.exe'
+            voiceSha256 = $voiceSha256
+        }, [pscustomobject]@{
             version = '0.4.0-preview'
             clientVersion = '2.2.0'
             relayFile = 'OpenOL_Relay-duo-v0.4.0-preview.exe'
-            relaySha256 = $relaySha256
+            relaySha256 = '162EA5AE43F8F657552D3DCB7581393B0A807F7BCA98AE6A853A015E75352621'
             voiceFile = 'OpenOL_Duo_Voice-v0.4.0-preview.exe'
             voiceSha256 = 'D1D2D8DD670D3F183CD516300BF55D67DEA7BFA57B9C8B519A4D90BC4E94D737'
         }, [pscustomobject]@{
@@ -625,6 +632,23 @@ function Open-Game {
     Write-Host "No Outlast, Multiplayer > Connect (nome $env:OPENOL_DUO_NAME, 127.0.0.1:7777, sala PUBLIC)." -ForegroundColor Cyan
 }
 
+function Get-DuoPanel([string]$Prefix, [string]$Command) {
+    $request = "$Prefix.request"
+    $reply = "$Prefix.reply"
+    if ([IO.File]::Exists($request)) { throw 'O relay ainda esta processando o pedido anterior.' }
+    [IO.File]::Delete($reply)
+    [IO.File]::WriteAllText("$Prefix.input", $Command, [Text.Encoding]::ASCII)
+    [IO.File]::Move("$Prefix.input", $request)
+    $limit = [DateTime]::UtcNow.AddSeconds(2)
+    while (-not [IO.File]::Exists($reply)) {
+        if ([DateTime]::UtcNow -ge $limit) { throw 'O relay nao respondeu ao painel.' }
+        Start-Sleep -Milliseconds 40
+    }
+    $lines = [IO.File]::ReadAllLines($reply, [Text.Encoding]::ASCII)
+    [IO.File]::Delete($reply)
+    return $lines
+}
+
 function Invoke-Duo {
     [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
     New-Item -ItemType Directory -Path $cacheRoot -Force | Out-Null
@@ -659,6 +683,10 @@ function Invoke-Duo {
         $wantVoice = $answer -ne 'N'
     }
     $relayProcess = $null
+    $panelPrefix = $null
+    $panelOpen = $false
+    $lastReunion = ''
+    $nextPanel = [DateTime]::MinValue
     $tunnel = $null
     $voiceProcess = $null
     $logs = Join-Path $cacheRoot 'Logs'
@@ -670,10 +698,19 @@ function Invoke-Duo {
         if ($isHost) {
             $relay = Get-Relay $release
             $savedVoice = $env:OPENOL_DUO_VOICE
+            $savedPanel = $env:OPENOL_DUO_PANEL
             try {
                 $env:OPENOL_DUO_VOICE = if ($wantVoice) { '1' } else { '0' }
+                $env:OPENOL_DUO_PANEL = $null
+                if ([version]($release.version -replace '-preview$', '') -ge [version]'0.5.0') {
+                    $env:OPENOL_DUO_PANEL = [guid]::NewGuid().ToString('N')
+                    $panelPrefix = Join-Path (Split-Path -Parent $relay) "duo-$env:OPENOL_DUO_PANEL"
+                }
                 $relayProcess = Start-Process -FilePath $relay -ArgumentList '--ip','127.0.0.1','--port',"$port",'--name','OpenOL-Duo' -WorkingDirectory (Split-Path -Parent $relay) -WindowStyle Hidden -PassThru -RedirectStandardOutput (Join-Path $logs 'relay.log') -RedirectStandardError (Join-Path $logs 'relay.err.log')
-            } finally { $env:OPENOL_DUO_VOICE = $savedVoice }
+            } finally {
+                $env:OPENOL_DUO_VOICE = $savedVoice
+                $env:OPENOL_DUO_PANEL = $savedPanel
+            }
             $until = [DateTime]::UtcNow.AddSeconds(15)
             while (-not $relayProcess.HasExited -and -not (Test-PortBound) -and [DateTime]::UtcNow -lt $until) { Start-Sleep -Milliseconds 500 }
             if ($relayProcess.HasExited -or -not (Test-PortBound)) { throw 'O relay Duo nao abriu a porta UDP 7777.' }
@@ -712,24 +749,59 @@ function Invoke-Duo {
             } catch { Write-Host "Voz indisponivel: $($_.Exception.Message). A partida pode continuar." -ForegroundColor Yellow }
             Write-Host 'V reabre a janela de voz se ela fechar.'
         }
+        if ($panelPrefix) {
+            Write-Host 'P abre/fecha o painel de conexao. J tenta reunir a dupla no checkpoint.' -ForegroundColor Cyan
+        }
         Write-Host 'Deixe esta janela aberta enquanto joga.'
         Write-Host 'Se fechar o jogo, pressione R aqui para abri-lo de novo. Q encerra o Duo.'
         while (-not $tunnel.HasExited -and (-not $isHost -or -not $relayProcess.HasExited)) {
+            $reunite = $false
             if ([Console]::KeyAvailable) {
                 $key = [Console]::ReadKey($true).Key
                 if ($key -eq 'Q') { return }
                 if ($key -eq 'R') { Open-Game }
+                if ($panelPrefix -and $key -eq 'P') {
+                    $panelOpen = -not $panelOpen
+                    $nextPanel = [DateTime]::MinValue
+                    if (-not $panelOpen) { Write-Host 'Painel fechado. P abre o painel, J reune a dupla, Q encerra.' }
+                }
+                if ($panelPrefix -and $key -eq 'J') { $reunite = $true }
                 if ($key -eq 'V' -and $wantVoice -and (-not $voiceProcess -or $voiceProcess.HasExited)) {
                     try { $voiceProcess = Start-DuoVoiceApp $voiceRelease }
                     catch { Write-Host "Voz indisponivel: $($_.Exception.Message)" -ForegroundColor Yellow }
                 }
             }
-            Start-Sleep -Milliseconds 500
+            if ($reunite -or ($panelOpen -and [DateTime]::UtcNow -ge $nextPanel)) {
+                try {
+                    $command = if ($reunite) { 'J' } else { 'P' }
+                    $lines = @(Get-DuoPanel $panelPrefix $command)
+                    if ($reunite) { $lastReunion = $lines | Where-Object { $_ -like 'Reunir dupla:*' } }
+                    if ($panelOpen) {
+                        Clear-Host
+                        Write-Host "OpenOL Duo $($release.version) | Codigo: $hostCode" -ForegroundColor Green
+                        Write-Host 'P fecha o painel | J reunir dupla | R abrir jogo | V reabrir voz | Q sair'
+                    }
+                    foreach ($line in $lines) { Write-Host $line }
+                    if ($panelOpen -and -not $reunite -and $lastReunion) {
+                        Write-Host "Ultimo pedido - $lastReunion" -ForegroundColor Cyan
+                    }
+                    $nextPanel = [DateTime]::UtcNow.AddSeconds(1)
+                } catch {
+                    $panelOpen = $false
+                    Write-Host "Painel indisponivel: $($_.Exception.Message)" -ForegroundColor Yellow
+                }
+            }
+            Start-Sleep -Milliseconds 100
         }
         throw "Um dos servicos do Duo foi encerrado. Consulte $logs e abra o BAT novamente."
     } finally {
         foreach ($process in @($voiceProcess, $tunnel, $relayProcess)) {
             if ($process -and -not $process.HasExited) { $process.Kill(); $process.WaitForExit() }
+        }
+        if ($panelPrefix) {
+            foreach ($suffix in @('input','request','tmp','reply')) {
+                Remove-Item -LiteralPath "$panelPrefix.$suffix" -ErrorAction SilentlyContinue
+            }
         }
     }
 }

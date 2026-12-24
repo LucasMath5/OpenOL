@@ -14,6 +14,7 @@ O BAT verifica o cliente oficial 2.2.0, restaura arquivos modificados com uma c�
 
 | Versão | Melhoria |
 |---|---|
+| 0.5.0-preview | Painel de conexão ao vivo e reunião manual no checkpoint compartilhado. |
 | 0.4.1-preview | Voz automática por sensibilidade, calibração em duas etapas e limiar manual. |
 | 0.4.0-preview | Voz por proximidade, áudio direcional, microfone calibrado e eventos de ruído para a IA. |
 | 0.3.0-preview | Checkpoint compartilhado. Quem morrer ou reconectar retorna ao último checkpoint válido da dupla. O jogador que continua vivo permanece na partida. |
@@ -23,9 +24,19 @@ O checkpoint compartilhado fica na memória do relay enquanto a sala está ativa
 
 O BAT consulta `release.json` ao iniciar, baixa a versão mais recente e verifica o SHA-256. Se uma atualização apresentar problemas, o anfitrião pode escolher a opção `4`, selecionar a versão anterior e então usar `1` para criar a partida. O cliente original da Steam e sua DLC são necessários.
 
+## Painel de conexão e reunião da dupla
+
+O anfitrião precisa do BAT da versão 0.5.0 ou mais recente. O convidado pode continuar usando o BAT anterior. Na janela do BAT do anfitrião, pressione **P** para abrir o painel e **P** novamente para fechar. O painel se atualiza a cada segundo.
+
+O painel mostra o mapa e o checkpoint da sala, o último mapa e checkpoint informados por cada jogador, a idade do último pacote e da última atualização do personagem. A voz aparece como vinculada quando o relay identifica o jogador. O indicador de fala depende da chegada de áudio. O silêncio e o microfone em mudo podem aparecer como “sem fala”.
+
+Pressione **J** para reunir a dupla. Se exatamente um jogador confirmou o checkpoint compartilhado, o relay pede ao outro que carregue esse ponto. Aguarde a confirmação no painel. Durante uma tentativa em andamento, o relay evita repetir o pedido. Se as tentativas se esgotarem, **J** permite tentar de novo.
+
+O cliente 2.2.0 informa o mapa ao entrar ou chegar a um checkpoint. Se os dois já confirmaram o mesmo checkpoint e o jogo não comunicou uma mudança de mapa, o painel pode mostrar os dois no mesmo lugar mesmo que estejam separados. Nesse caso, a reunião manual não força um novo carregamento.
+
 ## Voz por proximidade
 
-Na versão 0.4.1-preview, os dois jogadores podem pressionar Enter no BAT para usar a voz automática ou escolher `N` para jogar sem voz. Na primeira execução, confirmem o nome exibido no OpenOL e façam a calibração em duas etapas. Fiquem em silêncio por 5 segundos e falem normalmente por 4 segundos. A versão anterior já registrou essas duas medidas e elas são reaproveitadas no mesmo microfone. O áudio da calibração fica apenas na memória local.
+Desde a versão 0.4.1-preview, os dois jogadores podem pressionar Enter no BAT para usar a voz automática ou escolher `N` para jogar sem voz. Na primeira execução, confirmem o nome exibido no OpenOL e façam a calibração em duas etapas. Fiquem em silêncio por 5 segundos e falem normalmente por 4 segundos. A versão anterior já registrou essas duas medidas e elas são reaproveitadas no mesmo microfone. O áudio da calibração fica apenas na memória local.
 
 | Controles | Ação |
 |---|---|
