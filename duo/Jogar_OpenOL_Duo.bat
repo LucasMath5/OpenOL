@@ -598,6 +598,44 @@ function Stop-AbandonedDuoProcesses {
     }
 }
 
+function Start-DuoTunnel([string]$Exe, [string[]]$Arguments, [string]$Log, [string]$ErrorLog) {
+    # A hidden window alone can leave Porthole reading the BAT's console.
+    # Give it a separate input pipe and keep the pipe open for the whole session.
+    $process = [Diagnostics.Process]::new()
+    $start = $process.StartInfo
+    $start.FileName = $Exe
+    $start.WorkingDirectory = Split-Path -Parent $Exe
+    $start.Arguments = $Arguments -join ' '
+    $start.UseShellExecute = $false
+    $start.CreateNoWindow = $true
+    $start.RedirectStandardInput = $true
+    $start.RedirectStandardOutput = $true
+    $start.RedirectStandardError = $true
+    $stdout = $null
+    $stderr = $null
+    $started = $false
+    try {
+        $stdout = [IO.FileStream]::new($Log, 'Create', 'Write', 'ReadWrite', 1, $true)
+        $stderr = [IO.FileStream]::new($ErrorLog, 'Create', 'Write', 'ReadWrite', 1, $true)
+        $started = $process.Start()
+        if (-not $started) { throw 'Falha ao iniciar o Porthole.' }
+        return [pscustomobject]@{
+            Process = $process
+            Logs = @($stdout, $stderr)
+            Copies = @(
+                $process.StandardOutput.BaseStream.CopyToAsync($stdout)
+                $process.StandardError.BaseStream.CopyToAsync($stderr)
+            )
+        }
+    } catch {
+        if ($started -and -not $process.HasExited) { $process.Kill(); $process.WaitForExit() }
+        if ($stdout) { $stdout.Dispose() }
+        if ($stderr) { $stderr.Dispose() }
+        $process.Dispose()
+        throw
+    }
+}
+
 function Read-TunnelEvents([string]$Log) {
     if (-not (Test-Path -LiteralPath $Log)) { return }
     foreach ($line in @(Get-Content -LiteralPath $Log -ErrorAction SilentlyContinue)) {
@@ -688,6 +726,7 @@ function Invoke-Duo {
     $lastReunion = ''
     $nextPanel = [DateTime]::MinValue
     $tunnel = $null
+    $tunnelStreams = $null
     $voiceProcess = $null
     $logs = Join-Path $cacheRoot 'Logs'
     New-Item -ItemType Directory -Path $logs -Force | Out-Null
@@ -728,7 +767,8 @@ function Invoke-Duo {
         }
         $arguments = @('--json', '--lang', 'en', '--config', ('"' + $config + '"')) + $command
         Write-Host 'Preparando conexao pela Steam...'
-        $tunnel = Start-Process -FilePath $porthole -ArgumentList $arguments -WorkingDirectory (Split-Path -Parent $porthole) -WindowStyle Hidden -PassThru -RedirectStandardOutput $tunnelLog -RedirectStandardError $tunnelErr
+        $tunnelStreams = Start-DuoTunnel $porthole $arguments $tunnelLog $tunnelErr
+        $tunnel = $tunnelStreams.Process
         $hostCode = Wait-Tunnel $tunnel $tunnelLog $tunnelErr $isHost
         if ($isHost) {
             Write-Host "CODIGO PARA SEU AMIGO: $hostCode" -ForegroundColor Green
@@ -797,6 +837,11 @@ function Invoke-Duo {
     } finally {
         foreach ($process in @($voiceProcess, $tunnel, $relayProcess)) {
             if ($process -and -not $process.HasExited) { $process.Kill(); $process.WaitForExit() }
+        }
+        if ($tunnelStreams) {
+            foreach ($copy in $tunnelStreams.Copies) { [void]$copy.Wait(1000) }
+            foreach ($stream in $tunnelStreams.Logs) { $stream.Dispose() }
+            $tunnel.Dispose()
         }
         if ($panelPrefix) {
             foreach ($suffix in @('input','request','tmp','reply')) {
