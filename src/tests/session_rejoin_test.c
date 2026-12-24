@@ -607,6 +607,30 @@ static void do_not_send_empty_checkpoint(void) {
     destroy_fixture(s);
 }
 
+static void follow_remaining_player_on_rejoin(int who) {
+    Server *s = fixture();
+    Room *room = &s->rooms[0];
+    Player *source = &s->players[who], *returning = &s->players[1 - who];
+    strcpy(room->code, "PUBLIC");
+    enter(s, &s->players[1], 7, 0, "Male_Chase", "male_persistent");
+    reach_checkpoint(s, returning, "Male_Torture", "male_persistent");
+    strcpy(s->panel_id, "0123456789abcdef0123456789abcdef");
+    server_disconnect(s, returning);
+    source->hero_known = 1;
+    source->hero_health = 100;
+    source->hero_time = mono_now();
+    returning->id = 1002;
+    returning->used = 1;
+    enter(s, returning, 0, 0, "", "DLC_Intro_Persistent");
+    CHECK(source->in_world && !returning->in_world && room->epoch == 7);
+    CHECK(strcmp(room->world_cp, "Male_Chase") == 0);
+    CHECK(count_packets(source, SESS_TRAVEL) == 0);
+    expect_world_packet(returning, SESS_TRAVEL, room);
+    enter(s, returning, 7, 0, "Male_Chase", "male_persistent");
+    CHECK(returning->in_world && source->in_world);
+    destroy_fixture(s);
+}
+
 int main(void) {
     rejoin_at_different_checkpoint();
     rejoin_at_correct_checkpoint();
@@ -643,7 +667,9 @@ int main(void) {
     empty_room_keeps_duo_destination(0);
     empty_room_keeps_duo_destination(1);
     do_not_send_empty_checkpoint();
+    follow_remaining_player_on_rejoin(0);
+    follow_remaining_player_on_rejoin(1);
     CHECK(ol_lane_for(CH_SESS, SESS_STATUS) == OL_LANE_STATE);
-    puts("PASS: 35 session, checkpoint, panel and manual reunion scenarios");
+    puts("PASS: 37 session, checkpoint, panel and manual reunion scenarios");
     return EXIT_SUCCESS;
 }

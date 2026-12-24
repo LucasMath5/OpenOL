@@ -216,6 +216,8 @@ class VoiceClient {
     double next_send_ = 0, started_auth_ = 0, last_rx_ = 0, next_bind_ = 0;
     std::string name_, roster_;
     VoicePlayback &playback_;
+    bool follow_only_ = false;
+    int follow_result_ = 0;
 
     void send_inner(const uint8_t *data, int len) {
         if (len <= 0 || len > OL_MAX_DATAGRAM) return;
@@ -240,6 +242,10 @@ class VoiceClient {
         playback_.reset();
     }
     void receive(const uint8_t *data, int len) {
+        if (follow_only_) {
+            if (len == 2 && data[0] == DV_FOLLOW_REPLY) follow_result_ = data[1];
+            return;
+        }
         if (len == DV_AUDIO_SIZE && data[0] == DV_AUDIO && linked_ == DV_LINKED) {
             playback_.push(data, len, seconds());
         } else if (len >= 7 && data[0] == DV_STATUS) {
@@ -291,7 +297,7 @@ class VoiceClient {
                 state_ = 2;
                 last_rx_ = now;
                 next_bind_ = now;
-                std::cout << "Conexao de voz criptografada pronta.\n";
+                if (!follow_only_) std::cout << "Conexao de voz criptografada pronta.\n";
             } else if (n == 1 && msg[0] == DV_REFUSED) {
                 std::cout << "Relay de voz ocupado ou indisponivel. Tentando novamente.\n";
                 reset(now + 3.0);
@@ -301,7 +307,9 @@ class VoiceClient {
         }
     }
 public:
-    explicit VoiceClient(VoicePlayback &playback) : playback_(playback) {}
+    explicit VoiceClient(VoicePlayback &playback, bool follow_only = false)
+        : playback_(playback), follow_only_(follow_only) {}
+    int follow_result() const { return follow_result_; }
     ~VoiceClient() {
         if (state_ == 2) {
             uint8_t bye = DV_BYE;
@@ -349,10 +357,12 @@ public:
             next_send_ = now + 1.0;
         } else if (state_ == 2) {
             if (now >= next_bind_) {
-                uint8_t bind[34] = {DV_BIND, static_cast<uint8_t>(name_.size())};
+                uint8_t bind[34] = {static_cast<uint8_t>(follow_only_ ? DV_FOLLOW : DV_BIND),
+                                    static_cast<uint8_t>(name_.size())};
                 memcpy(bind + 2, name_.data(), name_.size());
-                ol_conn_send(&connection_, OL_LANE_STATE, bind, 2 + static_cast<int>(name_.size()));
-                next_bind_ = now + 1.0;
+                ol_conn_send(&connection_, follow_only_ ? OL_LANE_RELIABLE : OL_LANE_STATE,
+                             bind, 2 + static_cast<int>(name_.size()));
+                next_bind_ = now + (follow_only_ ? 60.0 : 1.0);
             }
             ol_conn_flush(&connection_, now, send_callback, this);
         }
@@ -481,6 +491,23 @@ static bool calibrate(Capture &input, Profile &profile) {
 }
 
 int main(int argc, char **argv) {
+    if (argc == 2 && std::string(argv[1]) == "--follow") {
+        // Use the same local transport as voice, with no audio devices opened.
+        const char *nick = std::getenv("OPENOL_DUO_NAME");
+        if (!nick || !*nick || clean_name(nick) != nick) return DV_FOLLOW_NO_PLAYER;
+        Playback output;
+        VoiceMix mix;
+        VoicePlayback jitter(output, mix);
+        VoiceClient client(jitter, true);
+        if (!client.open()) return 9;
+        client.set_name(nick);
+        const double until = seconds() + 6.0;
+        while (seconds() < until && !client.follow_result()) {
+            client.update(seconds());
+            Sleep(10);
+        }
+        return client.follow_result() ? client.follow_result() : 9;
+    }
     if (argc == 2 && std::string(argv[1]) == "--check-audio") {
         auto input = pcm_format(1), output = pcm_format(2);
         MMRESULT mic = waveInOpen(nullptr, WAVE_MAPPER, &input, 0, 0, WAVE_FORMAT_QUERY);
@@ -490,7 +517,8 @@ int main(int argc, char **argv) {
     }
     if (argc == 2 && std::string(argv[1]) == "--help") {
         std::cout << "OpenOL Duo voice companion. Run without arguments for microphone calibration and voice.\n"
-                  << "--check-audio: check default audio formats without recording.\n";
+                  << "--check-audio: check default audio formats without recording.\n"
+                  << "--follow: request the partner's world for OPENOL_DUO_NAME without opening audio.\n";
         return 0;
     }
     SetConsoleTitleA("OpenOL Duo - Voz por proximidade");

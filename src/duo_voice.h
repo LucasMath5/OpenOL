@@ -8,7 +8,7 @@
 #define DV_SAMPLE_RATE 16000
 #define DV_SAMPLES 320               /* 20 ms, mono signed PCM16 */
 #define DV_PCM_BYTES (DV_SAMPLES * 2)
-#define DV_MAX_PEERS 2
+#define DV_MAX_PEERS 4 /* two voice clients and two short-lived follow requests */
 #define DV_FRAME_SIZE (4 + DV_PCM_BYTES)
 #define DV_AUDIO_SIZE (6 + DV_PCM_BYTES)
 #define DV_NOISE_SIZE 21
@@ -18,6 +18,16 @@
 #define DV_BYE   0x03 /* [type] */
 #define DV_STATUS 0x04 /* [type][status][game player ID LE4][count][len][nick]... */
 #define DV_AUDIO 0x05 /* [type][sequence LE2][level][gain 0..255][pan -127..127][PCM16 mono] */
+#define DV_FOLLOW 0x06 /* [type][nick length][requester's game nickname] */
+#define DV_FOLLOW_REPLY 0x07 /* [type][result] */
+#define DV_FOLLOW_SENT 1
+#define DV_FOLLOW_PENDING 2
+#define DV_FOLLOW_SAME 3
+#define DV_FOLLOW_NO_PLAYER 4
+#define DV_FOLLOW_NO_PARTNER 5
+#define DV_FOLLOW_NO_WORLD 6
+#define DV_FOLLOW_NO_CHECKPOINT 7
+#define DV_FOLLOW_BUSY 8
 #define DV_READY 0x20 /* sealed handshake result: [type][connection ID LE8] */
 #define DV_REFUSED 0x21 /* sealed handshake result: [type] */
 

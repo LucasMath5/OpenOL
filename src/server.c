@@ -1235,6 +1235,20 @@ static void record_world_report(Player *pl, const char *cp, const char *persist)
     pl->reported_at = mono_now();
 }
 
+// A disconnected leader may have reached a later checkpoint than the player
+// still in the game. Keep the active player's confirmed point as the anchor.
+static int duo_select_anchor(Room *room, const Player *source, double now) {
+    if (!source->in_world || !source->hero_known || source->hero_health <= 0 || now - source->hero_time > 5.0)
+        return DV_FOLLOW_NO_WORLD;
+    if (!source->checkpoint_index || source->checkpoint_index > room->checkpoint_count)
+        return DV_FOLLOW_NO_CHECKPOINT;
+    if (source->checkpoint_index != room->checkpoint_count) {
+        room->checkpoint_count = source->checkpoint_index;
+        strcpy(room->world_cp, room->checkpoint_history[room->checkpoint_count - 1]);
+    }
+    return DV_FOLLOW_SENT;
+}
+
 static void session_enter(Server *s, Player *pl, const char *data, int len) {
     Room *room = &s->rooms[pl->room_idx];
     char cp[MAX_WORLD_NAME], persist[MAX_WORLD_NAME];
@@ -1262,6 +1276,14 @@ static void session_enter(Server *s, Player *pl, const char *data, int len) {
         return;
     }
 
+    if (!pl->in_world && s->panel_id[0] && !room->manual_load && strcmp(room->code, "PUBLIC") == 0 &&
+        server_room_player_count(s, pl->room_idx) == 2) {
+        for (int i = 0; i < MAX_CLIENTS; i++) {
+            Player *other = &s->players[i];
+            if (other->used && !other->is_sim && other != pl && other->room_idx == pl->room_idx)
+                duo_select_anchor(room, other, mono_now());
+        }
+    }
     same_persist = world_name_eq(persist, room->world_persist);
     same_checkpoint = world_name_eq(cp, room->world_cp);
     current_epoch = epoch == room->epoch;
@@ -2297,6 +2319,39 @@ static int voice_in_world(const Player *p, double now) {
     return p && p->in_world && p->hero_known && p->hero_health > 0 && now - p->hero_time < 2.0;
 }
 
+// Follow only the other player's confirmed checkpoint. The user requesting
+// the jump is the only player who travels, irrespective of AI ownership.
+static uint8_t duo_follow(Server *s, int room_idx, const char *nick, double now) {
+    Room *room = &s->rooms[room_idx];
+    Player *target = NULL, *source = NULL;
+    if (!s->panel_id[0] || strcmp(room->code, "PUBLIC") != 0 ||
+        server_room_player_count(s, room_idx) != 2) return DV_FOLLOW_NO_PARTNER;
+    for (int i = 0; i < MAX_CLIENTS; i++) {
+        Player *p = &s->players[i];
+        if (!p->used || p->is_sim || p->room_idx != room_idx) continue;
+        if (world_name_eq(p->nick, nick)) {
+            if (target) return DV_FOLLOW_NO_PLAYER;
+            target = p;
+        } else source = p;
+    }
+    if (!target || !source) return DV_FOLLOW_NO_PLAYER;
+    if (ol_conn_reliable_room(&target->conn) < 2) return DV_FOLLOW_BUSY;
+    int result = duo_select_anchor(room, source, now);
+    if (result != DV_FOLLOW_SENT) return (uint8_t)result;
+    if (target->in_world && target->checkpoint_index == source->checkpoint_index &&
+        world_name_eq(target->reported_cp, room->world_cp) && world_name_eq(target->reported_map, room->world_persist))
+        return DV_FOLLOW_SAME;
+    if (target->travel_attempts && target->travel_retry_at > now &&
+        target->travel_epoch == room->epoch && target->travel_checkpoint == source->checkpoint_index)
+        return DV_FOLLOW_PENDING;
+    if (target->in_world) session_leave(s, target);
+    session_clear_travel(target);
+    session_request_travel(s, target, now);
+    server_log(s, "Room '%s' ID=%d following ID=%d: %s cp=%s", room->code, target->id, source->id,
+               room->world_persist, room->world_cp);
+    return DV_FOLLOW_SENT;
+}
+
 // Only the local launcher can ask for a reunion. The destination always comes
 // from the room, and exactly one player must already be there.
 static const char *duo_reunite(Server *s, Room *room, Player *a, Player *b, double now) {
@@ -2484,10 +2539,17 @@ typedef struct {
 
 static void voice_deliver(void *user, int lane, uint8_t *data, int len) {
     DuoVoiceContext *ctx = (DuoVoiceContext *)user;
-    (void)lane;
     if (len <= 0 || ctx->peer->pending_close) return;
-    if (data[0] == DV_BIND) voice_bind(ctx->s, ctx->peer, data, len);
-    else if (data[0] == DV_FRAME) voice_frame(ctx->s, ctx->peer, data, len, mono_now());
+    if (data[0] == DV_FOLLOW && lane == OL_LANE_RELIABLE && ctx->s->panel_id[0] &&
+        len >= 3 && len == data[1] + 2 && data[1] < MAX_NICK) {
+        char nick[MAX_NICK];
+        memcpy(nick, data + 2, data[1]);
+        nick[data[1]] = '\0';
+        if (strlen(nick) != data[1]) return;
+        uint8_t result[] = {DV_FOLLOW_REPLY, duo_follow(ctx->s, ctx->peer->room_idx, nick, mono_now())};
+        ol_conn_send(&ctx->peer->conn, OL_LANE_RELIABLE, result, sizeof(result));
+    } else if (ctx->s->voice_enabled && data[0] == DV_BIND) voice_bind(ctx->s, ctx->peer, data, len);
+    else if (ctx->s->voice_enabled && data[0] == DV_FRAME) voice_frame(ctx->s, ctx->peer, data, len, mono_now());
     else if (data[0] == DV_BYE && len == 1) ctx->peer->pending_close = 1;
 }
 
@@ -2497,7 +2559,7 @@ static void voice_transport_send(void *user, const uint8_t *data, int len) {
 }
 
 static void voice_handle_packet(Server *s, const Addr *addr, const uint8_t *data, int len) {
-    if (!s->voice_enabled || len <= 0 || len > OL_MAX_DATAGRAM) return;
+    if ((!s->voice_enabled && !s->panel_id[0]) || len <= 0 || len > OL_MAX_DATAGRAM) return;
     if (data[0] == OL_HS_HELLO && len >= OL_HS_HELLO_BYTES && data[1] == OL_HS_VERSION) {
         uint8_t out[OL_HS_CHALLENGE_BYTES];
         ol_hs_server_challenge(&s->hs, &addr->sa, sizeof(addr->sa), (uint32_t)time(NULL), out);
@@ -2523,7 +2585,7 @@ static void voice_handle_packet(Server *s, const Addr *addr, const uint8_t *data
 }
 
 static void voice_poll(Server *s) {
-    if (!s->voice_enabled) return;
+    if (!s->voice_enabled && !s->panel_id[0]) return;
     double now = mono_now();
     for (int i = 0; i < DV_MAX_PEERS; i++) {
         DuoVoicePeer *peer = &s->voice_peers[i];

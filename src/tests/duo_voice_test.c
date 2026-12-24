@@ -55,7 +55,7 @@ typedef struct {
     Addr addr;
     sock_t sock;
     OlConn conn;
-    int status, audio_count;
+    int status, audio_count, follow_result;
     uint8_t audio[DV_AUDIO_SIZE];
 } TestClient;
 
@@ -97,6 +97,7 @@ static void client_receive(void *user, int lane, uint8_t *data, int len) {
     TestClient *c = (TestClient *)user;
     (void)lane;
     if (len >= 7 && data[0] == DV_STATUS) c->status = data[1];
+    if (len == 2 && data[0] == DV_FOLLOW_REPLY) c->follow_result = data[1];
     if (len == DV_AUDIO_SIZE && data[0] == DV_AUDIO) {
         memcpy(c->audio, data, len);
         c->audio_count++;
@@ -145,6 +146,74 @@ static void bind_name(TestClient *client, const char *nick) {
     send_message(client, msg, msg[1] + 2);
     voice_poll(client->server);
     receive_transport(client);
+}
+
+static void follow(TestClient *client, const char *nick, int expected) {
+    uint8_t msg[34] = {DV_FOLLOW, (uint8_t)strlen(nick)};
+    memcpy(msg + 2, nick, msg[1]);
+    client->follow_result = 0;
+    CHECK(ol_conn_send(&client->conn, OL_LANE_RELIABLE, msg, msg[1] + 2));
+    ol_conn_flush(&client->conn, mono_now(), send_to_server, client);
+    voice_poll(client->server);
+    receive_transport(client);
+    CHECK(client->follow_result == expected);
+}
+
+static void follow_partner(int who, int voice) {
+    platform_init();
+    Server *s = calloc(1, sizeof(*s));
+    CHECK(s != NULL);
+    Addr unused;
+    s->sock = bind_socket(&unused);
+    s->voice_enabled = voice;
+    strcpy(s->panel_id, "0123456789abcdef0123456789abcdef");
+    CHECK(ol_hs_server_init(&s->hs, NULL));
+    s->n_rooms = 1;
+    Room *room = &s->rooms[0];
+    room->active = 1;
+    room->epoch = 7;
+    room->sim_owner = 1000;
+    strcpy(room->code, "PUBLIC");
+    strcpy(room->world_persist, "male_persistent");
+    CHECK(record_shared_checkpoint(room, "Male_Chase"));
+    CHECK(record_shared_checkpoint(room, "Male_Torture"));
+    Player *target = &s->players[who], *source = &s->players[1 - who];
+    target->used = source->used = 1;
+    target->id = 1000 + who;
+    source->id = 1001 - who;
+    strcpy(target->nick, "Requester");
+    strcpy(source->nick, "Partner");
+    target->in_world = source->in_world = 1;
+    target->checkpoint_index = 2;
+    source->checkpoint_index = 1;
+    source->hero_known = 1;
+    source->hero_time = mono_now();
+    source->hero_health = 100;
+    TestClient client;
+    connect_voice(s, &client);
+    follow(&client, "Absent", DV_FOLLOW_NO_PLAYER);
+    source->in_world = 0;
+    follow(&client, "Requester", DV_FOLLOW_NO_WORLD);
+    source->in_world = 1;
+    source->checkpoint_index = 0;
+    follow(&client, "Requester", DV_FOLLOW_NO_CHECKPOINT);
+    source->checkpoint_index = 1;
+    record_world_report(target, "Male_Torture", "male_persistent");
+    follow(&client, "Requester", DV_FOLLOW_SENT);
+    CHECK(source->in_world && !target->in_world && room->sim_owner == source->id);
+    CHECK(!strcmp(room->world_cp, "Male_Chase") && target->travel_attempts == 1);
+    follow(&client, "Requester", DV_FOLLOW_PENDING);
+    CHECK(target->travel_attempts == 1);
+    record_world_report(target, "Male_Chase", "male_persistent");
+    session_join(s, target);
+    follow(&client, "Requester", DV_FOLLOW_SAME);
+    CHECK(target->in_world && source->in_world);
+    ol_conn_free(&client.conn);
+    sock_close(client.sock);
+    sock_close(s->sock);
+    server_free_sessions(s);
+    free(s);
+    platform_cleanup();
 }
 
 static int has_noise(const Player *p, unsigned level, int speaker) {
@@ -232,6 +301,9 @@ static void encrypted_duo_voice(void) {
 int main(void) {
     calibration_and_spatial();
     encrypted_duo_voice();
+    follow_partner(0, 0);
+    follow_partner(1, 1);
+    puts("PASS: player-directed travel with or without voice, either role, and duplicate suppression");
     puts("PASS: microphone levels/gate, spatial attenuation, encrypted two-peer voice, pairing, noise event and map/range isolation");
     return 0;
 }
