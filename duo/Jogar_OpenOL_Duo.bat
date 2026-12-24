@@ -135,6 +135,41 @@ function Test-GameWritable([string]$GameRoot) {
     return $true
 }
 
+function Get-DuoLaunchError([string]$File, [System.Management.Automation.ErrorRecord]$Failure) {
+    $cause = $Failure.Exception.GetBaseException()
+    $name = [IO.Path]::GetFileName($File)
+    $message = $Failure.Exception.Message
+    $code = if ($cause -is [ComponentModel.Win32Exception]) { $cause.NativeErrorCode } else { 0 }
+    if ($code -notin @(1260, 4551) -and $message -notmatch 'Controle de Aplicativo|Application Control|blocked by (group )?policy') {
+        return "Falha ao abrir $name. $message"
+    }
+
+    # Only report a recent block of this executable. Do not expose unrelated events.
+    $since = (Get-Date).AddSeconds(-15)
+    $channels = @{
+        'Microsoft-Windows-CodeIntegrity/Operational' = 3077
+        'Microsoft-Windows-AppLocker/EXE and DLL' = 8004
+    }
+    foreach ($channel in $channels.Keys) {
+        try {
+            $filter = @{LogName=$channel; Id=$channels[$channel]; StartTime=$since}
+            $events = Get-WinEvent -FilterHashtable $filter -MaxEvents 12 -ErrorAction Stop
+            foreach ($event in $events) {
+                $data = ([xml]$event.ToXml()).Event.EventData.Data
+                foreach ($field in $data) {
+                    if ($field.Name -notin @('File Name','FileName','FilePath')) { continue }
+                    if ([IO.Path]::GetFileName($field.InnerText) -eq $name) {
+                        return "O Windows bloqueou $name. Evento $($event.Id) às $($event.TimeCreated.ToString('HH:mm:ss')). Envie este aviso ao administrador do PC."
+                    }
+                }
+            }
+        } catch {
+            # The log may be empty or inaccessible to the current account.
+        }
+    }
+    return "O Controle de Aplicativos bloqueou a abertura de $name. Envie este aviso ao administrador do PC."
+}
+
 function Invoke-ElevatedInstaller([string]$GameRoot) {
     $selfPath = $env:OPENOL_INSTALLER_SELF.Replace("'", "''")
     $gamePath = $GameRoot.Replace("'", "''")
@@ -150,7 +185,9 @@ function Invoke-ElevatedInstaller([string]$GameRoot) {
 "@
     $encoded = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($command))
     if ($duo) { $duo.Status = 'Autorize a alteração da pasta do jogo no aviso do Windows.' }
-    $child = Start-Process -FilePath (Join-Path $PSHOME 'powershell.exe') -ArgumentList '-NoLogo', '-NoProfile', '-EncodedCommand', $encoded -Verb RunAs -PassThru -Wait
+    try {
+        $child = Start-Process -FilePath (Join-Path $PSHOME 'powershell.exe') -ArgumentList '-NoLogo', '-NoProfile', '-EncodedCommand', $encoded -Verb RunAs -PassThru -Wait
+    } catch { throw (Get-DuoLaunchError (Join-Path $PSHOME 'powershell.exe') $_) }
     return $child.ExitCode
 }
 
@@ -285,7 +322,9 @@ function Get-VerifiedFile([string]$Url, [string]$Path, [string]$Sha256) {
         if ($duo) { $duo.Status = "Baixando $(Split-Path -Leaf $Path)…" }
         $curl = Get-Command curl.exe -ErrorAction SilentlyContinue
         if ($curl) {
-            & $curl.Source --fail --location --silent --show-error --connect-timeout 15 --max-time 240 --retry 2 $Url --output $pending
+            try {
+                & $curl.Source --fail --location --silent --show-error --connect-timeout 15 --max-time 240 --retry 2 $Url --output $pending
+            } catch { throw (Get-DuoLaunchError $curl.Source $_) }
             if ($LASTEXITCODE -ne 0) { throw "Download falhou: $Url" }
         } else {
             Invoke-WebRequest -Uri $Url -OutFile $pending -UseBasicParsing -TimeoutSec 240
@@ -545,7 +584,9 @@ function Start-DuoVoiceApp([object]$Release) {
     $savedName = $env:OPENOL_VOICE_NAME
     try {
         $env:OPENOL_VOICE_NAME = $env:OPENOL_DUO_NAME
-        return Start-Process -FilePath $exe -WorkingDirectory (Split-Path -Parent $exe) -WindowStyle Normal -PassThru
+        try {
+            return Start-Process -FilePath $exe -WorkingDirectory (Split-Path -Parent $exe) -WindowStyle Normal -PassThru
+        } catch { throw (Get-DuoLaunchError $exe $_) }
     } finally { $env:OPENOL_VOICE_NAME = $savedName }
 }
 
@@ -596,7 +637,9 @@ function Start-DuoTunnel([string]$Exe, [string[]]$Arguments, [string]$Log, [stri
     try {
         $stdout = [IO.FileStream]::new($Log, 'Create', 'Write', 'ReadWrite', 1, $true)
         $stderr = [IO.FileStream]::new($ErrorLog, 'Create', 'Write', 'ReadWrite', 1, $true)
-        $started = $process.Start()
+        try {
+            $started = $process.Start()
+        } catch { throw (Get-DuoLaunchError $Exe $_) }
         if (-not $started) { throw 'Falha ao iniciar o Porthole.' }
         return [pscustomobject]@{
             Process = $process
@@ -781,7 +824,9 @@ function Invoke-Duo([object]$Action) {
                     $env:OPENOL_DUO_PANEL = [guid]::NewGuid().ToString('N')
                     $panelPrefix = Join-Path (Split-Path -Parent $relay) "duo-$env:OPENOL_DUO_PANEL"
                 }
-                $relayProcess = Start-Process -FilePath $relay -ArgumentList '--ip','127.0.0.1','--port',"$port",'--name','OpenOL-Duo' -WorkingDirectory (Split-Path -Parent $relay) -WindowStyle Hidden -PassThru -RedirectStandardOutput (Join-Path $logs 'relay.log') -RedirectStandardError (Join-Path $logs 'relay.err.log')
+                try {
+                    $relayProcess = Start-Process -FilePath $relay -ArgumentList '--ip','127.0.0.1','--port',"$port",'--name','OpenOL-Duo' -WorkingDirectory (Split-Path -Parent $relay) -WindowStyle Hidden -PassThru -RedirectStandardOutput (Join-Path $logs 'relay.log') -RedirectStandardError (Join-Path $logs 'relay.err.log')
+                } catch { throw (Get-DuoLaunchError $relay $_) }
             } finally {
                 $env:OPENOL_DUO_VOICE = $savedVoice
                 $env:OPENOL_DUO_PANEL = $savedPanel
@@ -811,7 +856,7 @@ function Invoke-Duo([object]$Action) {
             try {
                 $voiceProcess = Start-DuoVoiceApp $voiceRelease
                 $duo.VoiceState = 'Janela de voz aberta'
-            } catch { $duo.VoiceState = 'Voz indisponível. Clique em Abrir voz para tentar de novo.' }
+            } catch { $duo.VoiceState = $_.Exception.Message }
         }
         while (-not $duo.Stop -and -not $duo.Closing) {
             if ($tunnel.HasExited -or ($isHost -and $relayProcess.HasExited)) {
@@ -827,7 +872,7 @@ function Invoke-Duo([object]$Action) {
                 try {
                     $voiceProcess = Start-DuoVoiceApp $voiceRelease
                     $duo.VoiceState = 'Janela de voz aberta'
-                } catch { $duo.VoiceState = 'Falha ao abrir a voz. Tente de novo.' }
+                } catch { $duo.VoiceState = $_.Exception.Message }
             }
             if ($panelPrefix -and ($command -eq 'J' -or [DateTime]::UtcNow -ge $nextPanel)) {
                 try {
@@ -1231,7 +1276,10 @@ function Show-DuoWindow {
           <TextBlock/>
         </DockPanel>
       </StackPanel>
-      <TextBlock x:Name="Status" Margin="0,16,0,0" Text="Procurando o Outlast na Steam…" Foreground="#A5D8BF" FontSize="15"/>
+      <DockPanel Margin="0,16,0,0">
+        <Button x:Name="CopyError" DockPanel.Dock="Right" Content="Copiar erro" Visibility="Collapsed" Margin="12,0,0,0"/>
+        <TextBlock x:Name="Status" Text="Procurando o Outlast na Steam…" Foreground="#A5D8BF" FontSize="15"/>
+      </DockPanel>
     </StackPanel>
   </ScrollViewer>
 </Window>
@@ -1256,6 +1304,10 @@ function Show-DuoWindow {
     $ui.StartButton.Add_Click({ Start-Action })
     foreach ($tab in @($ui.HostMode,$ui.GuestMode,$ui.UpdateMode)) { $tab.Add_Checked({ Set-Mode }) }
     $ui.Versions.Add_SelectionChanged({ if ($ui.Versions.SelectedIndex -ge 0) { Set-Mode } })
+    $ui.CopyError.Add_Click({
+        try { [Windows.Clipboard]::SetText($state.Status); $ui.CopyError.Content = 'Copiado!' }
+        catch { $ui.CopyError.Content = 'Tentar copiar' }
+    })
     $ui.CopyCode.Add_Click({
         try { [Windows.Clipboard]::SetText($state.HostCode); $ui.CopyCode.Content = 'Copiado!' }
         catch { $ui.CopyCode.Content = 'Tentar copiar' }
@@ -1298,6 +1350,8 @@ function Show-DuoWindow {
         $ui.Busy.Visibility = if ($state.Phase -in @('Loading','Preparing')) { 'Visible' } else { 'Collapsed' }
         $ui.Session.Visibility = if ($state.Phase -eq 'Playing') { 'Visible' } else { 'Collapsed' }
         $ui.Status.Text = $state.Status
+        $ui.CopyError.Visibility = if ($state.Failed) { 'Visible' } else { 'Collapsed' }
+        if (-not $state.Failed) { $ui.CopyError.Content = 'Copiar erro' }
         $ui.Status.Foreground = if ($state.Failed) { '#FFAC98' } else { '#A5D8BF' }
         if ($state.Phase -eq 'Playing') { Show-DuoSession }
         else { $ui.CopyCode.Content = 'Copiar código' }
