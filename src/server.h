@@ -213,8 +213,14 @@ typedef struct {
     // Index 0 means no checkpoint; checkpoint_count identifies the current one.
     char     checkpoint_history[MAX_SHARED_CHECKPOINTS][MAX_WORLD_NAME];
     uint16_t checkpoint_count;
+    int      manual_load;    // Loading a checkpoint chosen by the local host
     int      sim_owner;  // player_id of the client running enemy AI, 0 = none
 } Room;
+
+typedef struct {
+    char map[MAX_WORLD_NAME];
+    char checkpoint[MAX_WORLD_NAME];
+} DuoCheckpoint;
 
 // ---------------------------------------------------------------------------
 // Pushable snapshot (per room) — records latest displacement of a pushable
@@ -403,6 +409,8 @@ typedef struct {
     int            voice_enabled;
     char           panel_id[33];  // local launcher session, never sent over UDP
     double         panel_poll_at;
+    DuoCheckpoint  saved_checkpoints[MAX_SHARED_CHECKPOINTS];
+    int            saved_count;
     int            n_players;     // used slots (may have holes)
     DoorSnapshot    doors[MAX_DOOR_SNAPSHOTS];
     PushSnapshot    pushables[MAX_PUSH_SNAPSHOTS];

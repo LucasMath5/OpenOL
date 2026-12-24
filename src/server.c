@@ -723,6 +723,7 @@ void server_disconnect(Server *s, Player *p) {
         room->world_persist[0] = '\0';
         room->world_cp[0] = '\0';
         room->checkpoint_count = 0;
+        room->manual_load = 0;
         // The simulator waits for the next player's world.
         if (node) {
             node->in_world = 0;
@@ -987,6 +988,55 @@ static int record_shared_checkpoint(Room *room, const char *cp) {
     return 1;
 }
 
+// Only the host's local panel can load a saved destination. Keep this
+// catalog separate from the room's progression and from the game's saves.
+static int duo_add_checkpoint(Server *s, const char *map, const char *cp) {
+    const char *allowed = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_-";
+    if (!map[0] || !cp[0] || strlen(map) >= MAX_WORLD_NAME || strlen(cp) >= MAX_WORLD_NAME ||
+        map[strspn(map, allowed)] || cp[strspn(cp, allowed)] || s->saved_count >= MAX_SHARED_CHECKPOINTS)
+        return 0;
+    for (int i = 0; i < s->saved_count; i++) {
+        const DuoCheckpoint *entry = &s->saved_checkpoints[i];
+        if (world_name_eq(entry->map, map) && world_name_eq(entry->checkpoint, cp)) return 0;
+    }
+    DuoCheckpoint *entry = &s->saved_checkpoints[s->saved_count++];
+    strcpy(entry->map, map);
+    strcpy(entry->checkpoint, cp);
+    return 1;
+}
+
+static void duo_read_checkpoints(Server *s) {
+    FILE *file = fopen("duo-checkpoints.txt", "r");
+    if (!file) return;
+    char line[MAX_WORLD_NAME * 2 + 2];
+    while (fgets(line, sizeof(line), file)) {
+        char *tab = strchr(line, '\t');
+        if (!tab || !strchr(tab, '\n')) continue;
+        *tab++ = '\0';
+        tab[strcspn(tab, "\r\n")] = '\0';
+        duo_add_checkpoint(s, line, tab);
+    }
+    fclose(file);
+}
+
+static void duo_remember_checkpoint(Server *s, const Room *room) {
+    if (!s->panel_id[0] || strcmp(room->code, "PUBLIC") != 0 ||
+        !duo_add_checkpoint(s, room->world_persist, room->world_cp)) return;
+    FILE *file = fopen("duo-checkpoints.tmp", "w");
+    if (!file) return;
+    for (int i = 0; i < s->saved_count; i++) {
+        const DuoCheckpoint *entry = &s->saved_checkpoints[i];
+        fprintf(file, "%s\t%s\n", entry->map, entry->checkpoint);
+    }
+    int failed = ferror(file);
+    if (fclose(file) != 0 || failed) return;
+#ifdef _WIN32
+    MoveFileExA("duo-checkpoints.tmp", "duo-checkpoints.txt", MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH);
+#else
+    rename("duo-checkpoints.tmp", "duo-checkpoints.txt");
+#endif
+}
+
 static int write_world_msg(unsigned char *buf, unsigned char type, const Room *room) {
     int n = OL_HEADER_SIZE, cp_len = (int)strlen(room->world_cp), persist_len = (int)strlen(room->world_persist);
     memset(buf, 0, OL_HEADER_SIZE);
@@ -1102,6 +1152,14 @@ static void session_join(Server *s, Player *pl) {
     session_clear_travel(pl);
     pl->in_world = 1;
     pl->checkpoint_index = room->checkpoint_count;
+    if (room->manual_load) {
+        int waiting = 0;
+        for (int i = 0; i < MAX_CLIENTS; i++) {
+            Player *p = &s->players[i];
+            if (p->used && !p->is_sim && p->room_idx == pl->room_idx && !p->in_world) waiting++;
+        }
+        if (!waiting) room->manual_load = 0;
+    }
     pl->hero_known = 0;  // a new spawn point is not movement
     if (room->sim_owner == 0)
         sim_set_owner(s, pl->room_idx, pl->id);
@@ -1122,31 +1180,35 @@ static void session_join(Server *s, Player *pl) {
 
 // Replaces the world: everything known about the old one is dropped and all other
 // players are told to follow. The new epoch makes their late packets harmless.
-static void session_new_world(Server *s, Player *pl, const char *cp, const char *persist) {
-    Room *room = &s->rooms[pl->room_idx];
+static void session_begin_world(Server *s, int room_idx, Player *pl, const char *cp, const char *persist) {
+    Room *room = &s->rooms[room_idx];
     int i;
-    Player *node = sim_node(s, pl->room_idx);
-    server_clear_room_snapshots(s, pl->room_idx);
+    Player *node = sim_node(s, room_idx);
+    server_clear_room_snapshots(s, room_idx);
+    room->manual_load = pl == NULL;
     // A new world starts with the simulator in charge, even while it is still loading.
     if (node)
-        sim_set_owner(s, pl->room_idx, node->id);
+        sim_set_owner(s, room_idx, node->id);
+    else if (!pl)
+        sim_set_owner(s, room_idx, 0);
     room->world_cp[0] = '\0';
     room->checkpoint_count = 0;
     record_shared_checkpoint(room, cp);
     strncpy(room->world_persist, persist, MAX_WORLD_NAME - 1);
     room->world_persist[MAX_WORLD_NAME - 1] = '\0';
+    duo_remember_checkpoint(s, room);
     if (++room->epoch == 0) room->epoch = 1;
     server_log(s, "Room '%s' world: %s cp=%s epoch=%d", room->code, persist, cp, (int)room->epoch);
     for (i = 0; i < MAX_CLIENTS; i++) {
         Player *p = &s->players[i];
-        if (!p->used || p->room_idx != pl->room_idx) continue;
+        if (!p->used || p->room_idx != room_idx) continue;
         player_clear_world_snaps(p);
         p->checkpoint_index = 0;
         if (p != pl) {
             session_request_travel(s, p, mono_now());
         }
     }
-    session_join(s, pl);
+    if (pl) session_join(s, pl);
 }
 
 static void record_world_report(Player *pl, const char *cp, const char *persist) {
@@ -1185,6 +1247,12 @@ static void session_enter(Server *s, Player *pl, const char *data, int len) {
     same_persist = world_name_eq(persist, room->world_persist);
     same_checkpoint = world_name_eq(cp, room->world_cp);
     current_epoch = epoch == room->epoch;
+    // A late respawn from the previous world must not undo a manual load,
+    // including when the host is the only player left in the room.
+    if (room->manual_load && !pl->in_world && (!current_epoch || !same_persist || !same_checkpoint)) {
+        session_request_travel(s, pl, mono_now());
+        return;
+    }
     // A player loading a map still belongs to the room. Do not let a newcomer
     // replace its world just because the other player has not finished loading.
     alone = server_room_player_count(s, pl->room_idx) == 1;
@@ -1205,12 +1273,13 @@ static void session_enter(Server *s, Player *pl, const char *data, int len) {
     if (!room->world_persist[0]
         || (alone && !same_persist)
         || ((flags & SESS_ENTER_RESET) && (current_epoch || alone))) {
-        session_new_world(s, pl, cp, persist);
+        session_begin_world(s, pl->room_idx, pl, cp, persist);
     } else if (!(flags & SESS_ENTER_RESET) && same_persist
                && (same_checkpoint || (!room->world_cp[0] && current_epoch && pl->in_world))) {
         // All arrivals, including local respawns, use the shared checkpoint.
         // Before the first checkpoint is known, accept the existing player's spawn.
-        if (!room->world_cp[0]) record_shared_checkpoint(room, cp);
+        if (!room->world_cp[0] && record_shared_checkpoint(room, cp))
+            duo_remember_checkpoint(s, room);
         session_join(s, pl);
     } else {
         // Reissue the travel for a mismatched map/checkpoint or stale reset.
@@ -1260,7 +1329,7 @@ static void session_checkpoint(Server *s, Player *pl, const char *data, int len)
 
     record_world_report(pl, cp, persist);
     if (!world_name_eq(persist, room->world_persist)) {
-        session_new_world(s, pl, cp, persist);
+        session_begin_world(s, pl->room_idx, pl, cp, persist);
         return;
     }
 
@@ -1278,6 +1347,7 @@ static void session_checkpoint(Server *s, Player *pl, const char *data, int len)
         return;
     }
     pl->checkpoint_index = room->checkpoint_count;
+    duo_remember_checkpoint(s, room);
     server_log(s, "Room '%s' shared checkpoint: %s (ID=%d)", room->code, room->world_cp, pl->id);
     // Keep players who are already in the world playing. Only a player whose
     // previous travel exhausted its retries needs a fresh attempt immediately.
@@ -2245,6 +2315,25 @@ static void panel_label(FILE *out, const char *text) {
         fputc(*text >= 32 && *text <= 126 ? *text : '?', out);
 }
 
+static const char *duo_load_checkpoint(Server *s, Room *room, unsigned epoch, unsigned index) {
+    if (!room || epoch != room->epoch || index < 1 || index > (unsigned)s->saved_count)
+        return "Selecao desatualizada. Escolha o checkpoint novamente.";
+    const DuoCheckpoint *entry = &s->saved_checkpoints[index - 1];
+    if (world_name_eq(room->world_persist, entry->map) && world_name_eq(room->world_cp, entry->checkpoint))
+        return "Este ja e o checkpoint da sala. Use Reunir dupla se alguem ficou para tras.";
+    int count = 0;
+    for (int i = 0; i < MAX_CLIENTS; i++) {
+        Player *p = &s->players[i];
+        if (!p->used || p->is_sim || p->room_idx != room - s->rooms) continue;
+        if (!p->in_world) return "Aguarde os jogadores entrarem no mundo.";
+        if (ol_conn_reliable_room(&p->conn) < 2) return "Conexao ocupada. Tente novamente.";
+        count++;
+    }
+    if (count < 1 || count > 2) return "Conecte-se pelo Multiplayer antes de carregar.";
+    session_begin_world(s, (int)(room - s->rooms), NULL, entry->checkpoint, entry->map);
+    return "Carregando checkpoint. Aguardando confirmacao do jogo.";
+}
+
 static void duo_panel(Server *s, FILE *out, int reunite, double now) {
     Room *room = server_find_room(s, "PUBLIC");
     if (!room) {
@@ -2264,6 +2353,11 @@ static void duo_panel(Server *s, FILE *out, int reunite, double now) {
     fputs(" | Checkpoint compartilhado: ", out);
     panel_label(out, room->world_cp);
     fputc('\n', out);
+    fprintf(out, "Epoca: %u\n", (unsigned)room->epoch);
+    for (int i = 0; i < s->saved_count; i++) {
+        const DuoCheckpoint *entry = &s->saved_checkpoints[i];
+        fprintf(out, "Salvo: %d | %s | %s\n", i + 1, entry->map, entry->checkpoint);
+    }
     if (count > 2) {
         fputs("A reuniao exige exatamente dois jogadores.\n", out);
         return;
@@ -2299,14 +2393,21 @@ static void duo_panel_poll(Server *s, double now) {
     snprintf(request, sizeof(request), "duo-%s.request", s->panel_id);
     FILE *in = fopen(request, "rb");
     if (!in) return;
-    int command = fgetc(in);
+    char command[48] = {0};
+    int valid = fgets(command, sizeof(command), in) != NULL;
     fclose(in);
-    if (remove(request) != 0 || (command != 'P' && command != 'J')) return;
+    if (remove(request) != 0 || !valid) return;
+    unsigned epoch, index;
+    char extra;
+    int load = sscanf(command, "L %u %u %c", &epoch, &index, &extra) == 2;
+    if (!load && strcmp(command, "P") != 0 && strcmp(command, "J") != 0) return;
     snprintf(temp, sizeof(temp), "duo-%s.tmp", s->panel_id);
     snprintf(reply, sizeof(reply), "duo-%s.reply", s->panel_id);
     FILE *out = fopen(temp, "wb");
     if (!out) return;
-    duo_panel(s, out, command == 'J', now);
+    if (load)
+        fprintf(out, "Carregar: %s\n", duo_load_checkpoint(s, server_find_room(s, "PUBLIC"), epoch, index));
+    duo_panel(s, out, command[0] == 'J', now);
     if (fclose(out) == 0) rename(temp, reply);
 }
 
@@ -2560,6 +2661,7 @@ void server_init(Server *s, uint16_t port, const char *name, const char *bind_ip
     if (panel && strcmp(s->bind_ip, "127.0.0.1") == 0 &&
         strlen(panel) == 32 && strspn(panel, "0123456789abcdef") == 32)
         strcpy(s->panel_id, panel);
+    if (s->panel_id[0]) duo_read_checkpoints(s);
 #endif
 
     s->sock = socket(AF_INET, SOCK_DGRAM, 0);

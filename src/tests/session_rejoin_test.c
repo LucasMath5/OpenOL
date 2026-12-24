@@ -495,6 +495,51 @@ static void panel_reports_rejected_map_and_retries_stalled_travel(void) {
     destroy_fixture(s);
 }
 
+static void load_saved_checkpoint(void) {
+    Server *s = fixture();
+    Room *room = &s->rooms[0];
+    Player *host = &s->players[0], *guest = &s->players[1];
+    enter(s, guest, 7, 0, "Male_Chase", "male_persistent");
+    CHECK(duo_add_checkpoint(s, "sewer_persistent", "Sewer_Start"));
+    CHECK(!duo_add_checkpoint(s, "Sewer_Persistent", "sewer_start"));
+    CHECK(!duo_add_checkpoint(s, "sewer_persistent", "bad\nname"));
+    CHECK(!duo_add_checkpoint(s, "sewer_persistent", ""));
+    duo_load_checkpoint(s, room, 6, 1);
+    duo_load_checkpoint(s, room, 7, 2);
+    CHECK(room->epoch == 7 && !find_packet(host, SESS_TRAVEL));
+    duo_load_checkpoint(s, room, 7, 1);
+    CHECK(room->epoch == 8 && room->manual_load && !host->in_world && !guest->in_world);
+    CHECK(strcmp(room->world_cp, "Sewer_Start") == 0 && strcmp(room->world_persist, "sewer_persistent") == 0);
+    expect_world_packet(host, SESS_TRAVEL, room);
+    expect_world_packet(guest, SESS_TRAVEL, room);
+    duo_load_checkpoint(s, room, 7, 1);
+    CHECK(count_packets(host, SESS_TRAVEL) == 1 && count_packets(guest, SESS_TRAVEL) == 1);
+    enter(s, guest, 7, SESS_ENTER_RESET, "Male_Chase", "male_persistent");
+    CHECK(!guest->in_world && room->epoch == 8);
+    enter(s, guest, 8, 0, "Sewer_Start", "sewer_persistent");
+    CHECK(guest->in_world && room->manual_load);
+    enter(s, host, 8, 0, "Sewer_Start", "sewer_persistent");
+    CHECK(host->in_world && !room->manual_load && room->sim_owner == guest->id);
+    duo_load_checkpoint(s, room, 8, 1);
+    CHECK(room->epoch == 8 && host->in_world && guest->in_world);
+    destroy_fixture(s);
+}
+
+static void solo_restore_after_restart(void) {
+    Server *s = fixture();
+    Room *room = &s->rooms[0];
+    Player *host = &s->players[0];
+    s->players[1].used = 0;
+    CHECK(duo_add_checkpoint(s, "male_persistent", "Male_Start"));
+    duo_load_checkpoint(s, room, 7, 1);
+    CHECK(room->epoch == 8 && !host->in_world);
+    enter(s, host, 7, SESS_ENTER_RESET, "Male_Chase", "male_persistent");
+    CHECK(!host->in_world && room->epoch == 8);
+    enter(s, host, 8, 0, "Male_Start", "male_persistent");
+    CHECK(host->in_world && !room->manual_load);
+    destroy_fixture(s);
+}
+
 int main(void) {
     rejoin_at_different_checkpoint();
     rejoin_at_correct_checkpoint();
@@ -524,7 +569,9 @@ int main(void) {
     manual_reunion(0);
     manual_reunion(1);
     panel_reports_rejected_map_and_retries_stalled_travel();
+    load_saved_checkpoint();
+    solo_restore_after_restart();
     CHECK(ol_lane_for(CH_SESS, SESS_STATUS) == OL_LANE_STATE);
-    puts("PASS: 28 session, checkpoint, panel and manual reunion scenarios");
+    puts("PASS: 30 session, checkpoint, panel and manual reunion scenarios");
     return EXIT_SUCCESS;
 }
