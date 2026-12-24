@@ -4,6 +4,7 @@ title OpenOL Duo - jogar e atualizar
 set "OPENOL_INSTALLER_SELF=%~f0"
 set "OPENOL_GAME_ROOT="
 set "OPENOL_DUO_PREPARE_ONLY="
+set "OPENOL_DUO_NAME="
 powershell.exe -NoLogo -NoProfile -Command "$s=[IO.File]::ReadAllText($env:OPENOL_INSTALLER_SELF); $p=([regex]'(?m)^# === OPENOL_POWERSHELL ===\r?$').Split($s,2); if($p.Count -ne 2){throw 'Instalador incompleto'}; & ([scriptblock]::Create($p[1]))"
 if errorlevel 1 (
     echo.
@@ -146,6 +147,7 @@ function Invoke-ElevatedInstaller([string]$GameRoot) {
 `$env:OPENOL_INSTALLER_SELF = '$selfPath'
 `$env:OPENOL_GAME_ROOT = '$gamePath'
 `$env:OPENOL_DUO_PREPARE_ONLY = '1'
+`$env:OPENOL_DUO_NAME = '$env:OPENOL_DUO_NAME'
 `$env:LOCALAPPDATA = '$($env:LOCALAPPDATA.Replace("'", "''"))'
 `$s = [IO.File]::ReadAllText(`$env:OPENOL_INSTALLER_SELF)
 `$p = ([regex]'(?m)^# === OPENOL_POWERSHELL ===\r?$').Split(`$s, 2)
@@ -398,7 +400,10 @@ function Set-DuoGameConfig([string]$GameRoot) {
     $config = if (Test-Path -LiteralPath $path) { [IO.File]::ReadAllText($path) } else { [IO.File]::ReadAllText($default) }
     $pattern = '(?ms)^\[OLGame\.OLNetworkConfig\][^\r\n]*\r?\n.*?(?=^\[|\z)'
     $currentSection = [regex]::Match($config, $pattern).Value
+    $username = $env:OPENOL_DUO_NAME
+    if ($username -notmatch '^[a-zA-Z0-9_]{1,32}$') { throw 'Nome do jogador invalido.' }
     $expected = @{
+        UserName = $username
         IP = '127.0.0.1'; UdpPort = "$port"; RoomCode = $room; Password = ''
         SyncInteractable = 'True'; SyncEnemies = 'True'; SyncMatinees = 'True'; SyncPickups = 'True'
         SpeedrunMode = 'False'; HostSteamID = ''
@@ -415,7 +420,7 @@ function Set-DuoGameConfig([string]$GameRoot) {
 [OLGame.OLNetworkConfig]
 IP=127.0.0.1
 UdpPort=$port
-UserName=Player
+UserName=$username
 RoomCode=$room
 Password=
 SyncInteractable=True
@@ -516,9 +521,10 @@ function Get-SteamPersona {
     if (-not (Test-Path -LiteralPath $file -PathType Leaf)) { return '' }
     $vdf = Get-Content -LiteralPath $file -Raw -ErrorAction SilentlyContinue
     if (-not $vdf) { return '' }
-    foreach ($entry in [regex]::Matches($vdf, '(?ms)^\s*"\d{17}"\s*\{(.*?)^\s*\}')) {
+    $entries = [regex]::Matches($vdf, '(?ms)^\s*"\d{17}"\s*\{(.*?)^\s*\}')
+    foreach ($entry in $entries) {
         $body = $entry.Groups[1].Value
-        if ($body -match '"MostRecent"\s*"1"') {
+        if ($entries.Count -eq 1 -or $body -match '"MostRecent"\s*"1"') {
             $name = [regex]::Match($body, '"PersonaName"\s*"([^"\r\n]*)"')
             if ($name.Success) { return $name.Groups[1].Value }
         }
@@ -526,11 +532,33 @@ function Get-SteamPersona {
     return ''
 }
 
+function Get-DuoPlayerName([string]$GameRoot, [bool]$Playing) {
+    foreach ($profile in @('voice-profile-v2.txt','voice-profile.txt')) {
+        $path = Join-Path (Join-Path $cacheRoot 'Voice') $profile
+        if (-not (Test-Path -LiteralPath $path -PathType Leaf)) { continue }
+        $lines = @(Get-Content -LiteralPath $path -TotalCount 3)
+        if ($lines.Count -eq 3 -and $lines[0] -match '^OpenOLVoice [12]$' -and
+            $lines[2] -match '^[a-zA-Z0-9_]{1,32}$' -and $lines[2] -ne 'Player') { return $lines[2] }
+    }
+    $ini = Join-Path $GameRoot 'OLGame\Config\OLMultiplayer.ini'
+    if (Test-Path -LiteralPath $ini) {
+        $current = [regex]::Match([IO.File]::ReadAllText($ini), '(?im)^UserName=([a-zA-Z0-9_]{1,32})\r?$')
+        if ($current.Success -and $current.Groups[1].Value -ne 'Player') { return $current.Groups[1].Value }
+    }
+    $name = (Get-SteamPersona) -replace '[^a-zA-Z0-9_]', ''
+    if ($name.Length -gt 32) { $name = $name.Substring(0,32) }
+    if ($name -and $name -ne 'Player') { return $name }
+    if (-not $Playing) { return 'Player' }
+    do { $name = (Read-Host 'Escolha um nome para o jogo e a voz (letras, numeros ou _, ate 32)').Trim() }
+    until ($name -match '^[a-zA-Z0-9_]{1,32}$' -and $name -ne 'Player')
+    return $name
+}
+
 function Start-DuoVoiceApp([object]$Release) {
     $exe = Get-DuoVoiceApp $Release
     $savedName = $env:OPENOL_VOICE_NAME
     try {
-        $env:OPENOL_VOICE_NAME = Get-SteamPersona
+        $env:OPENOL_VOICE_NAME = $env:OPENOL_DUO_NAME
         return Start-Process -FilePath $exe -WorkingDirectory (Split-Path -Parent $exe) -WindowStyle Normal -PassThru
     } finally { $env:OPENOL_VOICE_NAME = $savedName }
 }
@@ -594,7 +622,7 @@ function Open-Game {
     } else {
         Start-Process 'steam://rungameid/238320'
     }
-    Write-Host 'No Outlast, Multiplayer > Connect (127.0.0.1:7777, sala PUBLIC).' -ForegroundColor Cyan
+    Write-Host "No Outlast, Multiplayer > Connect (nome $env:OPENOL_DUO_NAME, 127.0.0.1:7777, sala PUBLIC)." -ForegroundColor Cyan
 }
 
 function Invoke-Duo {
@@ -619,6 +647,7 @@ function Invoke-Duo {
         if ($role -eq '4') { $release = Select-DuoRelease $latest }
     } until ($role -in @('1','2','3'))
     if ($role -ne '3') { Stop-AbandonedDuoProcesses; Assert-PortFree }
+    $env:OPENOL_DUO_NAME = Get-DuoPlayerName $gameRoot ($role -ne '3')
     Invoke-PrepareGame $gameRoot
     if ($role -eq '3') { Write-Host 'Preparacao concluida.'; return }
     $porthole = Get-Porthole
