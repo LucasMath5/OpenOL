@@ -667,12 +667,20 @@ function Read-TunnelEvents([string]$Log) {
     }
 }
 
-function Wait-Tunnel([Diagnostics.Process]$Process, [string]$Log, [string]$ErrorLog, [bool]$IsHost) {
+function Wait-Tunnel([object]$Tunnel, [string]$Log, [string]$ErrorLog, [bool]$IsHost) {
+    $Process = $Tunnel.Process
     $until = [DateTime]::UtcNow.AddSeconds(75)
     do {
         $Process.Refresh()
-        if ($Process.HasExited) { break }
+        # The peer can reject our request and exit before the next poll.
+        if ($Process.HasExited) { [void]$Tunnel.Copies[0].Wait(1000) }
         $events = @(Read-TunnelEvents $Log)
+        $denial = $events | Where-Object event -eq 'denied' | Select-Object -Last 1
+        if ($denial.reason -eq 'invite_only') {
+            throw 'A sala aceita apenas convidados. Peça ao anfitrião para criar outra partida com o BAT atualizado. Vocês precisam ser amigos na Steam.'
+        }
+        if ($denial) { throw "O anfitrião recusou a conexão. Motivo informado pelo Porthole: $($denial.reason)." }
+        if ($Process.HasExited) { break }
         if ($IsHost) {
             $code = @($events | Where-Object event -eq 'static_code' | Select-Object -Last 1)
             if ($code.Count -and @($events | Where-Object event -eq 'lobby_ready').Count) { return $code[0].code }
@@ -680,7 +688,7 @@ function Wait-Tunnel([Diagnostics.Process]$Process, [string]$Log, [string]$Error
         Start-Sleep -Seconds 1
     } while ([DateTime]::UtcNow -lt $until)
     Get-Content -LiteralPath $Log,$ErrorLog -Tail 15 -ErrorAction SilentlyContinue | ForEach-Object { Write-Host $_ }
-    throw 'Porthole nao conseguiu preparar a conexao. Verifique se a Steam esta online e se o codigo do anfitriao esta correto.'
+    throw 'O Porthole não conseguiu preparar a conexão. Verifique se a Steam está online e se o código do anfitrião está correto.'
 }
 
 function Open-Game {
@@ -835,7 +843,7 @@ function Invoke-Duo([object]$Action) {
             while (-not $relayProcess.HasExited -and -not (Test-PortBound) -and [DateTime]::UtcNow -lt $until) { Start-Sleep -Milliseconds 500 }
             if ($relayProcess.HasExited -or -not (Test-PortBound)) { throw 'O relay Duo nao abriu a porta UDP 7777.' }
             Write-Host 'Relay Duo iniciado.' -ForegroundColor Green
-            $command = @('expose', "udp/127.0.0.1:$port", '--visibility', 'private', '--max-peers', '2', '--game-name', 'OpenOL-Duo')
+            $command = @('expose', "udp/127.0.0.1:$port", '--visibility', 'friends', '--max-peers', '2', '--game-name', 'OpenOL-Duo')
         } else {
             $savedCode = Join-Path $cacheRoot 'host-code.txt'
             $code = $Action.Code
@@ -845,7 +853,7 @@ function Invoke-Duo([object]$Action) {
         $duo.Status = 'Preparando a conexão pela Steam…'
         $tunnelStreams = Start-DuoTunnel $porthole $arguments $tunnelLog $tunnelErr
         $tunnel = $tunnelStreams.Process
-        $hostCode = Wait-Tunnel $tunnel $tunnelLog $tunnelErr $isHost
+        $hostCode = Wait-Tunnel $tunnelStreams $tunnelLog $tunnelErr $isHost
         if (-not $isHost) { [IO.File]::WriteAllText($savedCode, $code) }
         $duo.HostCode = if ($isHost) { $hostCode } else { $code }
         $duo.HasPanel = [bool]$panelPrefix
@@ -967,7 +975,7 @@ function Set-Mode {
     } else { 'Esta versão do relay não oferece voz.' }
     if ($hostMode) {
         $ui.Heading.Text = 'Jogue como anfitrião'
-        $ui.Description.Text = 'Crie a partida e envie o código ao seu amigo.'
+        $ui.Description.Text = 'Crie uma sala para amigos da Steam e envie o código ao seu parceiro.'
         $ui.StartButton.Content = 'Criar partida'
     } elseif ($guestMode) {
         $ui.Heading.Text = 'Entre na partida do seu amigo'

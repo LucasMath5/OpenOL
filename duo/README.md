@@ -3,12 +3,14 @@
 O mesmo `Jogar_OpenOL_Duo.bat` serve para os dois jogadores.
 
 1. Tenham o Outlast e a DLC instalados na Steam, com a Steam online.
-2. O anfitrião abre o BAT, escolhe **Criar partida**, confirma seu nome e clica em **Criar partida**. Quando o código aparecer, clique em **Copiar código** e envie ao amigo.
+2. O anfitrião abre o BAT, escolhe **Criar partida**, confirma seu nome e clica em **Criar partida**. A sala aceita amigos da Steam e tem duas vagas, incluindo o anfitrião. Quando o código aparecer, clique em **Copiar código** e envie ao amigo.
 3. O convidado abre o BAT, escolhe **Entrar com código**, cola o código e clica em **Entrar na partida**. O Duo guarda o último código usado.
 4. Os dois abrem **Multiplayer > Connect**, com `127.0.0.1:7777` e sala `PUBLIC` já preenchidos. Cada jogador precisa de um nome próprio. O BAT reaproveita o nome do perfil de voz, do jogo ou da Steam. Se a janela de voz solicitar o nome, confirme o sugerido com Enter. Ele precisa coincidir com o campo **Username** no jogo.
 5. Mantenham a janela do Duo aberta. **Abrir Outlast** inicia o jogo novamente e **Encerrar partida** encerra a conexão. Para verificar os arquivos sem iniciar uma sessão, escolha **Atualizar** e clique em **Verificar e atualizar**.
 
 O BAT verifica o cliente oficial 2.2.0, restaura arquivos modificados com uma cópia de segurança, instala o relay Duo no anfitrião e usa o Porthole Standalone para transportar a porta UDP 7777.
+
+Se aparecer o aviso de sala restrita a convidados, o anfitrião precisa encerrar a sala antiga e criar outra com o BAT atualizado. Confiram se vocês são amigos na Steam antes de tentar entrar novamente.
 
 ## Versões do relay
 
