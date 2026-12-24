@@ -1,12 +1,22 @@
 {
-  "version": "0.4.0-preview",
+  "version": "0.4.1-preview",
   "clientVersion": "2.2.0",
-  "relayFile": "OpenOL_Relay-duo-v0.4.0-preview.exe",
+  "relayFile": "OpenOL_Relay-duo-v0.4.1-preview.exe",
   "relaySha256": "162EA5AE43F8F657552D3DCB7581393B0A807F7BCA98AE6A853A015E75352621",
   "relayCommit": "829fe288423146c70bbf4de584cd04d7612ebad9",
-  "voiceFile": "OpenOL_Duo_Voice-v0.4.0-preview.exe",
-  "voiceSha256": "D1D2D8DD670D3F183CD516300BF55D67DEA7BFA57B9C8B519A4D90BC4E94D737",
+  "voiceFile": "OpenOL_Duo_Voice-v0.4.1-preview.exe",
+  "voiceSha256": "2D781EA6A4B9F8861A3E0D19CBB8CFE47E1A340FF172B95ABD29930CB84F7122",
+  "voiceCommit": "2e0442e0ebaaddb5db56c031293efacdffd6d6f4",
   "previous": [
+    {
+      "version": "0.4.0-preview",
+      "clientVersion": "2.2.0",
+      "relayFile": "OpenOL_Relay-duo-v0.4.0-preview.exe",
+      "relaySha256": "162EA5AE43F8F657552D3DCB7581393B0A807F7BCA98AE6A853A015E75352621",
+      "relayCommit": "829fe288423146c70bbf4de584cd04d7612ebad9",
+      "voiceFile": "OpenOL_Duo_Voice-v0.4.0-preview.exe",
+      "voiceSha256": "D1D2D8DD670D3F183CD516300BF55D67DEA7BFA57B9C8B519A4D90BC4E94D737"
+    },
     {
       "version": "0.3.0-preview",
       "clientVersion": "2.2.0",

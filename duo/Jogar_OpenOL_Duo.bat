@@ -21,10 +21,10 @@ $releaseVersion = '2.2.0'
 $releaseUrl = 'https://github.com/ShyKiss/OpenOL/releases/download/2.2.0/OpenOL.zip'
 $releaseSha256 = '307B3B3834F6EFBBA940440133D1CF19ED68FF2C32E585A6CE95CC407A5C8DA9'
 $expectedFileCount = 194
-$duoVersion = '0.4.0-preview'
+$duoVersion = '0.4.1-preview'
 $duoUrl = 'https://raw.githubusercontent.com/LucasMath5/OpenOL/duo-launcher/duo'
 $relaySha256 = '162EA5AE43F8F657552D3DCB7581393B0A807F7BCA98AE6A853A015E75352621'
-$voiceSha256 = 'D1D2D8DD670D3F183CD516300BF55D67DEA7BFA57B9C8B519A4D90BC4E94D737'
+$voiceSha256 = '2D781EA6A4B9F8861A3E0D19CBB8CFE47E1A340FF172B95ABD29930CB84F7122'
 $portholeVersion = '4.0.0'
 $portholeUrl = 'https://github.com/SeStudio/porthole/releases/download/v4.0.0/porthole-4.0.0-windows-x86_64.zip'
 $portholeSha256 = 'FA50EED325F46EBBC5DF94A96609153A6EF94A29CE2E1E2FE1D48F033F4C49DA'
@@ -309,6 +309,13 @@ function Get-DuoRelease {
         voiceFile = "OpenOL_Duo_Voice-v$duoVersion.exe"
         voiceSha256 = $voiceSha256
         previous = @([pscustomobject]@{
+            version = '0.4.0-preview'
+            clientVersion = '2.2.0'
+            relayFile = 'OpenOL_Relay-duo-v0.4.0-preview.exe'
+            relaySha256 = $relaySha256
+            voiceFile = 'OpenOL_Duo_Voice-v0.4.0-preview.exe'
+            voiceSha256 = 'D1D2D8DD670D3F183CD516300BF55D67DEA7BFA57B9C8B519A4D90BC4E94D737'
+        }, [pscustomobject]@{
             version = '0.3.0-preview'
             clientVersion = '2.2.0'
             relayFile = 'OpenOL_Relay-duo-v0.3.0-preview.exe'
@@ -619,7 +626,8 @@ function Invoke-Duo {
     $voiceRelease = if ($isHost) { $release } else { $latest }
     $wantVoice = $false
     if ($voiceRelease.voiceFile) {
-        $wantVoice = (Read-Host 'Ativar voz por proximidade? S para ativar, ENTER para jogar sem voz') -eq 'S'
+        do { $answer = (Read-Host 'Voz por proximidade ativa por padrao. ENTER para usar, N para jogar sem voz').Trim() } until ($answer -in @('', 'S', 'N'))
+        $wantVoice = $answer -ne 'N'
     }
     $relayProcess = $null
     $tunnel = $null
@@ -667,7 +675,11 @@ function Invoke-Duo {
         if ($wantVoice) {
             try {
                 $voiceProcess = Start-DuoVoiceApp $voiceRelease
-                Write-Host 'Calibre o microfone na janela de voz. F8 alterna aberto/mudo e F9 e push-to-talk.'
+                if ($voiceRelease.version -eq '0.4.0-preview') {
+                    Write-Host 'Versao anterior da voz. Use F8 para ativar o microfone.'
+                } else {
+                    Write-Host 'A voz ativa automaticamente por volume. F8 alterna mudo/ativo. T ajusta o limiar na janela de voz.'
+                }
             } catch { Write-Host "Voz indisponivel: $($_.Exception.Message). A partida pode continuar." -ForegroundColor Yellow }
             Write-Host 'V reabre a janela de voz se ela fechar.'
         }
